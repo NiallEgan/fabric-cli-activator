@@ -22,6 +22,7 @@ Get powerful control over your Fabric resources:
 
 - **File system navigation** - `ls`, `cd`, `mkdir`, `cp`, `rm`, `run`. Work seamlessly in both Unix-style and Windows-style command names for file system operations. You can use whichever style you're most familiar with. For more details see [File System Commands](./commands/index.md#file-system-operations-fs).
 - **Scripting & interactive modes** - Switch fluidly between live shell and one-off commands.
+- **Activator triggers** - Create, inspect, update, and delete Activator rules from [source paths](./commands/trigger.md).
 - **Autocompletion** - Enable [tab completion](./essentials/autocompletion.md) for commands, subcommands, and flags.
 - **Cross-platform** - Windows Terminal, macOS Terminal, Linux shells.
 - **Built on public APIs** - Fabric REST, OneLake, and Microsoft.Fabric ARM endpoints.

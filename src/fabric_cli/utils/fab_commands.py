@@ -34,6 +34,7 @@ COMMANDS = {
         "label": fab_constant.COMMAND_LABELS_DESCRIPTION,
         "job": fab_constant.COMMAND_JOBS_DESCRIPTION,
         "table": fab_constant.COMMAND_TABLES_DESCRIPTION,
+        "trigger": "Create and manage Activator triggers.",
     },
     "Util Commands": {
         "api": fab_constant.COMMAND_API_DESCRIPTION,

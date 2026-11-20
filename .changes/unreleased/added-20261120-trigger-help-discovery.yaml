@@ -1,0 +1,4 @@
+kind: added
+body: Expose Activator triggers in top-level fab help and documentation.
+custom:
+  Author: niallegan_microsoft
