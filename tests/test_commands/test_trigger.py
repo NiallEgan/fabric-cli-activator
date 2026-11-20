@@ -887,6 +887,25 @@ def test_trigger_ambiguous_id_requires_activator(monkeypatch):
     assert "--activator" in error.value.message
 
 
+def test_trigger_resolution_preserves_requested_id_during_definition_reads(
+    monkeypatch,
+):
+    workspace, _, match = _generated_entities()
+    requested_id = match["rule"]["uniqueIdentifier"]
+
+    def find_matches(args, source):
+        args.id = match["activator"].id
+        return [match]
+
+    monkeypatch.setattr(fab_trigger, "_find_matches", find_matches)
+
+    resolved = fab_trigger._resolve_one(
+        Namespace(id=requested_id, activator=None), workspace
+    )
+
+    assert resolved is match
+
+
 def _eventstream_topology() -> dict:
     return {
         "compatibilityLevel": "1.0",

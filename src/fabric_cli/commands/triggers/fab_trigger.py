@@ -591,19 +591,20 @@ def _find_matches(args: Namespace, source: FabricElement) -> list[dict[str, Any]
 
 
 def _resolve_one(args: Namespace, source: FabricElement) -> dict[str, Any]:
+    trigger_id = args.id
     matches = [
         match
         for match in _find_matches(args, source)
-        if match["rule"].get("uniqueIdentifier") == args.id
+        if match["rule"].get("uniqueIdentifier") == trigger_id
     ]
     if not matches:
         raise _not_found(
-            f"No trigger with ID '{args.id}' is connected to source '{source.path}'."
+            f"No trigger with ID '{trigger_id}' is connected to source '{source.path}'."
         )
     if len(matches) > 1:
         paths = sorted({match["activator"].path for match in matches})
         raise _invalid_input(
-            f"Trigger ID '{args.id}' is ambiguous for source '{source.path}'. Matching Activators: "
+            f"Trigger ID '{trigger_id}' is ambiguous for source '{source.path}'. Matching Activators: "
             + ", ".join(paths)
             + ". Specify --activator to select one."
         )
