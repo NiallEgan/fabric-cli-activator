@@ -32,3 +32,12 @@ fab desc <path>
 fab desc .Capacity
 fab desc .capacities/capac1.Capacity
 ```
+
+### List all elements and resource command groups
+
+`fab desc all` lists the available Fabric element types and resource command
+groups. For Activator trigger authoring options, run:
+
+```
+fab trigger --help
+```

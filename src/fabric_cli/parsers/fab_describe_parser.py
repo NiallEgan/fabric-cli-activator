@@ -21,7 +21,9 @@ def register_parser(subparsers: _SubParsersAction) -> None:
         "# check command support for an existing notebook (using path)",
         "$ desc /ws1.Workspace/nb1.Notebook",
     ]
-    desc_learnmore = ["Tip: Use `desc all` to check all Dot elements"]
+    desc_learnmore = [
+        "Tip: Use `desc all` to list Dot elements and resource command groups"
+    ]
 
     describe_parser = subparsers.add_parser(
         "desc",

@@ -22,17 +22,22 @@ from fabric_cli.core.hiearchy.fab_tenant import Tenant
 from fabric_cli.core.hiearchy.fab_workspace import Workspace
 from fabric_cli.utils import fab_ui as utils_ui
 from fabric_cli.utils import fab_util as utils
+from fabric_cli.utils.fab_commands import COMMANDS as cli_commands
 
 
 @set_command_context()
 def show_commands_supported(args: Namespace) -> None:
+    element_or_path = utils.process_nargs(args.path)
+    if element_or_path.lower() == "all":
+        _print_all_available_elements()
+        return
+
     try:
         context = handle_context.get_command_context(args.path)
         commands = cmd.get_all_supported_commands()
         available_commands = _get_available_commands(context, commands)
         _print_available_commands(f"{context.name}", available_commands)
     except Exception as e:
-        element_or_path = utils.process_nargs(args.path)
         available_elements = _get_available_elements()
 
         if element_or_path.lower() in (item.lower() for item in available_elements):
@@ -49,6 +54,20 @@ def show_commands_supported(args: Namespace) -> None:
             )
             utils_ui.print(custom_message)
             sys.exit(2)
+
+
+def _print_all_available_elements() -> None:
+    available_elements = "\n  ".join(sorted(_get_available_elements()))
+    resource_commands = "\n  ".join(
+        f"{name}: {description}"
+        for name, description in cli_commands["Resource Commands"].items()
+    )
+    custom_message = (
+        f"Available elements:\n  {available_elements}\n\n"
+        f"Resource command groups:\n  {resource_commands}\n\n"
+        "For Activator trigger usage, run `fab trigger --help`.\n"
+    )
+    utils_ui.print(custom_message)
 
 
 def _print_supported_commands_by_element(element_or_path: str) -> None:

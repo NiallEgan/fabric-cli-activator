@@ -1,0 +1,4 @@
+kind: added
+body: Include Activator triggers in `fab desc all` discovery output.
+custom:
+  Author: niallegan_microsoft
