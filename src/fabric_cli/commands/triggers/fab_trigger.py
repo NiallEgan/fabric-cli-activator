@@ -1,0 +1,2453 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+"""Activator trigger management backed by complete Reflex item definitions."""
+
+import base64
+import copy
+import json
+import uuid
+from argparse import Namespace
+from typing import Any
+
+from fabric_cli.client import fab_api_item as item_api
+from fabric_cli.client import fab_api_workspace as workspace_api
+from fabric_cli.core import fab_constant, fab_handle_context
+from fabric_cli.core.fab_auth import FabAuth
+from fabric_cli.core.fab_decorators import handle_exceptions, set_command_context
+from fabric_cli.core.fab_exceptions import FabricCLIError
+from fabric_cli.core.fab_types import ItemType, format_mapping
+from fabric_cli.core.hiearchy.fab_hiearchy import FabricElement, Item, Workspace
+from fabric_cli.errors import ErrorMessages
+from fabric_cli.utils import fab_ui
+from fabric_cli.utils.fab_trigger_definition import (
+    apply_entity_updates,
+    decode_instances,
+    encode_instances,
+)
+
+_ENTITIES_PATH = "ReflexEntities.json"
+_SOURCE_EVENT_PLACEHOLDER = "$sourceEvent"
+_REALTIME_HUB_SOURCE_TYPE = "realTimeHubSource-v1"
+_SOURCE_EVENT_TEMPLATE = "SourceEvent"
+_RULE_TEMPLATE = "EventTrigger"
+_ITEM_REFERENCE_KEYS = {
+    "artifactId",
+    "dashboardId",
+    "databaseId",
+    "digitalTwinBuilderId",
+    "eventhouseItemId",
+    "eventstreamId",
+    "eventstreamArtifactId",
+    "eventstreamItemId",
+    "itemId",
+    "kqlDatabaseId",
+    "mapId",
+    "ontologyId",
+    "powerBiItemId",
+    "querysetId",
+    "reportId",
+    "sourceArtifactId",
+}
+
+_SOURCE_PROVISIONING_BLOCKERS = {
+    ItemType.EVENTHOUSE: (
+        "An Eventhouse can contain multiple KQL databases. Select the KQL Database "
+        "item path so the source can bind to an exact database."
+    ),
+    ItemType.DIGITAL_TWIN_BUILDER: (
+        "Digital Twin Builder trigger provisioning has no verified public source "
+        "entity payload."
+    ),
+    ItemType.ONTOLOGY: (
+        "Ontology trigger provisioning has no verified public source entity payload."
+    ),
+    ItemType.DASHBOARD: (
+        "Dashboard trigger provisioning needs a verified durable source selector; "
+        "query text alone does not establish artifact provenance."
+    ),
+    ItemType.KQL_QUERYSET: (
+        "The public kqlSource-v1 payload is for an Eventhouse query; no verified "
+        "KQL Queryset source entity or durable selector is documented."
+    ),
+    ItemType.MAP: (
+        "Map trigger provisioning needs a verified durable source selector and "
+        "public source payload."
+    ),
+}
+
+
+@handle_exceptions()
+@set_command_context()
+def create_command(args: Namespace) -> None:
+    source = _resolve_source(args.path)
+    event_types: list[str] | None = None
+    tenant_id: str | None = None
+    kql_settings: dict[str, Any] | None = None
+    powerbi_settings: dict[str, Any] | None = None
+    eventstream_stream: str | None = None
+    if isinstance(source, Workspace):
+        if (
+            _has_kql_source_options(args)
+            or _has_powerbi_source_options(args)
+            or _has_eventstream_source_options(args)
+        ):
+            raise _invalid_input(
+                "Source-specific query options can only be used with their matching item path."
+            )
+        source_workspace = source
+        event_types = _validate_event_types(args.event_types)
+        tenant_id = FabAuth().get_tenant_id()
+        if not tenant_id:
+            raise _invalid_input(
+                "The authenticated tenant ID is unavailable; sign in with a tenant-bound identity."
+            )
+    elif isinstance(source, Item) and source.item_type == ItemType.KQL_DATABASE:
+        if (
+            args.event_types
+            or args.event_group_type != "Microsoft.Fabric.WorkspaceEvents"
+            or _has_powerbi_source_options(args)
+            or _has_eventstream_source_options(args)
+        ):
+            raise _invalid_input(
+                "Real-Time Hub and Power BI source options cannot be used with a KQL Database path."
+            )
+        source_workspace = source.workspace
+        kql_settings = _validate_kql_source_settings(args)
+    elif isinstance(source, Item) and source.item_type == ItemType.REPORT:
+        if (
+            args.event_types
+            or args.event_group_type != "Microsoft.Fabric.WorkspaceEvents"
+            or _has_kql_only_source_options(args)
+            or _has_eventstream_source_options(args)
+        ):
+            raise _invalid_input(
+                "Real-Time Hub and KQL source options cannot be used with a Power BI Report path."
+            )
+        source_workspace = source.workspace
+        powerbi_settings = _validate_powerbi_source_settings(args, source)
+    elif isinstance(source, Item) and source.item_type == ItemType.EVENTSTREAM:
+        if (
+            args.event_types
+            or args.event_group_type != "Microsoft.Fabric.WorkspaceEvents"
+            or _has_kql_source_options(args)
+            or _has_powerbi_source_options(args)
+        ):
+            raise _invalid_input(
+                "Real-Time Hub, KQL, and Power BI source options cannot be used with an Eventstream path."
+            )
+        source_workspace = source.workspace
+        eventstream_stream = _validate_eventstream_stream_option(args)
+    else:
+        if not isinstance(source, Item):
+            raise _invalid_input(
+                "The source path must resolve to a workspace or source item."
+            )
+        message = _SOURCE_PROVISIONING_BLOCKERS.get(
+            source.item_type,
+            f"Trigger creation is not implemented for source item type '{source.item_type}'.",
+        )
+        raise _invalid_input(message)
+
+    input_entities = _parse_entities_json(args.entities_json, "create")
+    rules = [entity for entity in input_entities if _is_rule_entity(entity)]
+    if len(rules) != 1:
+        raise _invalid_input(
+            "Trigger creation requires exactly one timeSeriesView-v1 Rule entity."
+        )
+    rule = rules[0]
+    rule_name = _entity_payload(rule).get("name")
+    if not isinstance(rule_name, str) or not rule_name.strip():
+        raise _invalid_input(
+            "The trigger Rule entity must have a non-empty payload.name."
+        )
+    if not isinstance(_entity_definition(rule).get("instance"), dict):
+        raise _invalid_input(
+            "The trigger Rule payload.definition.instance must be a JSON object."
+        )
+    if any(
+        entity.get("type")
+        in {
+            "container-v1",
+            _REALTIME_HUB_SOURCE_TYPE,
+            "eventstreamSource-v1",
+            "kqlSource-v1",
+            "powerBiSource-v1",
+        }
+        or _is_source_event_entity(entity)
+        for entity in input_entities
+    ):
+        raise _invalid_input(
+            "Supply downstream Rule, view, and action entities only; the CLI generates or provisions the source and SourceEvent."
+        )
+
+    _require_source_event_placeholder(input_entities)
+    target, is_new = _resolve_or_create_destination(
+        args, source_workspace, rule_name, existing=False
+    )
+    existing_entities: list[dict[str, Any]] = []
+    parts: list[dict[str, Any]] = []
+    if not is_new:
+        existing_entities, parts = _load_entities(args, target)
+    occupied_ids = {
+        entity["uniqueIdentifier"]
+        for entity in existing_entities
+        if isinstance(entity.get("uniqueIdentifier"), str)
+    }
+    input_ids = _validate_entity_ids(input_entities)
+    collision = occupied_ids.intersection(input_ids)
+    if collision:
+        raise _invalid_input(
+            "Caller-supplied trigger entity ID(s) already exist in the target Activator: "
+            + ", ".join(sorted(collision))
+        )
+
+    eventstream_source: dict[str, Any] | None = None
+    eventstream_destination: tuple[str, str] | None = None
+    source_event_id: str | None = None
+    if isinstance(source, Item) and source.item_type == ItemType.EVENTSTREAM:
+        if is_new:
+            target = _create_activator_item(args, target)
+        try:
+            (
+                existing_entities,
+                parts,
+                eventstream_source,
+                source_event,
+                destination_name,
+                destination_id,
+            ) = _provision_eventstream_source(
+                args,
+                source,
+                target,
+                eventstream_stream,
+                existing_entities,
+            )
+        except FabricCLIError as ex:
+            if is_new:
+                raise FabricCLIError(
+                    f"Activator '{target.path}' (ID {target.id}) was created, but "
+                    f"Eventstream source provisioning failed: {ex.message}",
+                    ex.status_code,
+                ) from ex
+            raise
+        eventstream_destination = (destination_name, destination_id)
+        source_event_id = source_event["uniqueIdentifier"]
+        service_ids = {
+            eventstream_source["uniqueIdentifier"],
+            source_event["uniqueIdentifier"],
+        }
+        source_collision = service_ids.intersection(input_ids)
+        if source_collision:
+            raise FabricCLIError(
+                f"Eventstream destination '{destination_name}' (ID {destination_id}) "
+                "was provisioned, but its generated source entity ID collides with "
+                "a caller-supplied trigger entity ID: "
+                + ", ".join(sorted(source_collision)),
+                fab_constant.ERROR_INVALID_INPUT,
+            )
+        new_entities = _build_eventstream_rule_entities(
+            input_entities,
+            source_event_id=source_event_id,
+            should_run=not args.stopped,
+        )
+    elif isinstance(source, Workspace):
+        assert event_types is not None and tenant_id is not None
+        new_entities = _build_workspace_event_entities(
+            input_entities,
+            workspace=source,
+            tenant_id=tenant_id,
+            event_group_type=args.event_group_type,
+            event_types=event_types,
+            should_run=not args.stopped,
+            occupied_ids=occupied_ids.union(input_ids),
+        )
+    elif isinstance(source, Item) and source.item_type == ItemType.KQL_DATABASE:
+        assert kql_settings is not None
+        new_entities = _build_kql_source_entities(
+            input_entities,
+            source,
+            should_run=not args.stopped,
+            occupied_ids=occupied_ids.union(input_ids),
+            **kql_settings,
+        )
+    else:
+        assert isinstance(source, Item) and powerbi_settings is not None
+        new_entities = _build_powerbi_source_entities(
+            input_entities,
+            source,
+            should_run=not args.stopped,
+            occupied_ids=occupied_ids.union(input_ids),
+            **powerbi_settings,
+        )
+    all_entities = existing_entities + new_entities
+    encode_instances(all_entities)
+
+    if is_new and not (
+        isinstance(source, Item) and source.item_type == ItemType.EVENTSTREAM
+    ):
+        target = _create_activator_item(args, target)
+    try:
+        _write_entities(args, target, parts, all_entities)
+    except FabricCLIError as ex:
+        if eventstream_destination is not None:
+            destination_name, destination_id = eventstream_destination
+            raise FabricCLIError(
+                f"Eventstream destination '{destination_name}' (ID {destination_id}) "
+                f"and its Activator source were provisioned, but trigger definition "
+                f"provisioning in '{target.path}' failed: {ex.message}",
+                ex.status_code,
+            ) from ex
+        if is_new:
+            raise FabricCLIError(
+                f"Activator '{target.path}' (ID {target.id}) was created, but trigger definition provisioning failed: {ex.message}",
+                ex.status_code,
+            ) from ex
+        raise
+
+    created_rule = next(entity for entity in new_entities if _is_rule_entity(entity))
+    if source_event_id is None:
+        source_event_id = next(
+            entity["uniqueIdentifier"]
+            for entity in new_entities
+            if _is_source_event_entity(entity)
+        )
+    fab_ui.print_output_format(
+        args,
+        message=f"Trigger '{rule_name}' created in '{target.path}'",
+        data={
+            "id": created_rule["uniqueIdentifier"],
+            "name": rule_name,
+            "state": "Stopped" if args.stopped else "Running",
+            "activator": {"id": target.id, "path": target.path},
+            "sourceEventId": source_event_id,
+        },
+        show_headers=True,
+    )
+
+
+@handle_exceptions()
+@set_command_context()
+def list_command(args: Namespace) -> None:
+    source = _resolve_source(args.path)
+    matches = _find_matches(args, source)
+    rows = [_trigger_summary(match) for match in matches]
+    fab_ui.print_output_format(args, data=rows, show_headers=True)
+
+
+@handle_exceptions()
+@set_command_context()
+def get_command(args: Namespace) -> None:
+    match = _resolve_one(args, _resolve_source(args.path))
+    fab_ui.print_output_format(args, data=_trigger_details(match), show_headers=True)
+
+
+@handle_exceptions()
+@set_command_context()
+def update_command(args: Namespace) -> None:
+    has_kql_options = _has_kql_source_options(args) or getattr(args, "snapshot", False)
+    if (
+        args.patch_json is None
+        and not args.event_types
+        and not args.event_group_type
+        and not has_kql_options
+    ):
+        raise _invalid_input(
+            "Provide --input or at least one source-setting option to update a trigger."
+        )
+    patch: list[dict[str, Any]] | None = None
+    if args.patch_json is not None:
+        patch = _parse_entities_json(args.patch_json, "update")
+        if not patch:
+            raise _invalid_input("Trigger update entity patches cannot be empty.")
+
+    match = _resolve_one(args, _resolve_source(args.path))
+    entities = match["entities"]
+    updated = (
+        apply_entity_updates(entities, patch)
+        if patch is not None
+        else copy.deepcopy(entities)
+    )
+    original_rule_id = match["rule"]["uniqueIdentifier"]
+    if args.event_types or args.event_group_type:
+        if has_kql_options:
+            raise _invalid_input(
+                "KQL query options cannot be combined with Real-Time Hub event options."
+            )
+        updated = _update_workspace_source_settings(
+            updated,
+            match,
+            event_types=args.event_types,
+            event_group_type=args.event_group_type,
+        )
+    elif has_kql_options:
+        if match["source"].get("type") != "kqlSource-v1":
+            raise _invalid_input(
+                "KQL source options can only update a KQL Database trigger."
+            )
+        updated = _update_kql_source_settings(updated, match, args)
+    _validate_updated_trigger(updated, original_rule_id, match)
+    _write_entities(args, match["activator"], match["parts"], updated)
+    fab_ui.print_output_format(
+        args,
+        message=f"Trigger '{match['rule_name']}' updated",
+        data=_trigger_summary(_refresh_match(match, updated)),
+        show_headers=True,
+    )
+
+
+@handle_exceptions()
+@set_command_context()
+def delete_command(args: Namespace) -> None:
+    match = _resolve_one(args, _resolve_source(args.path))
+    if not args.force and not fab_ui.prompt_confirm(
+        f"Delete trigger '{match['rule_name']}' from '{match['activator'].path}'?"
+    ):
+        fab_ui.print_output_format(args, message="Trigger deletion cancelled")
+        return
+    eventstream_destination_removed = False
+    if match["source"].get("type") == "eventstreamSource-v1":
+        eventstream_destination_removed = _remove_eventstream_destination(args, match)
+    remaining = _delete_trigger_entities(match["entities"], match)
+    try:
+        _write_entities(args, match["activator"], match["parts"], remaining)
+    except FabricCLIError as ex:
+        if eventstream_destination_removed:
+            raise FabricCLIError(
+                f"Eventstream destination cleanup succeeded, but Activator trigger "
+                f"definition cleanup failed: {ex.message}",
+                ex.status_code,
+            ) from ex
+        raise
+    fab_ui.print_output_format(args, message=f"Trigger '{match['rule_name']}' deleted")
+
+
+@handle_exceptions()
+@set_command_context()
+def start_command(args: Namespace) -> None:
+    _set_running_state(args, _resolve_one(args, _resolve_source(args.path)), True)
+
+
+@handle_exceptions()
+@set_command_context()
+def stop_command(args: Namespace) -> None:
+    _set_running_state(args, _resolve_one(args, _resolve_source(args.path)), False)
+
+
+def _resolve_source(path: str) -> FabricElement:
+    source = fab_handle_context.get_command_context(path)
+    if isinstance(source, Item) and source.id:
+        return source
+    if isinstance(source, Workspace) and source.id:
+        return source
+    raise _invalid_input(
+        f"'{path}' must resolve to an existing workspace or source item."
+    )
+
+
+def _source_workspace(source: FabricElement) -> Workspace:
+    if isinstance(source, Workspace):
+        return source
+    if isinstance(source, Item):
+        return source.workspace
+    raise _invalid_input("The source path must resolve to a workspace or item.")
+
+
+def _resolve_or_create_destination(
+    args: Namespace,
+    source_workspace: Workspace,
+    rule_name: str,
+    existing: bool,
+) -> tuple[Item, bool]:
+    if args.activator:
+        target = fab_handle_context.get_command_context(
+            args.activator, raise_error=existing
+        )
+        if not isinstance(target, Item) or target.item_type != ItemType.REFLEX:
+            raise _invalid_input(
+                "--activator must be a path ending in an Activator item name with the .Reflex suffix."
+            )
+        if target.id:
+            return target, False
+        if existing:
+            raise _not_found(f"Activator '{args.activator}' was not found.")
+        if _find_name_collision(args, target.workspace, target.short_name):
+            raise FabricCLIError(
+                f"An item named '{target.short_name}' already exists in workspace '{target.workspace.path}'.",
+                fab_constant.ERROR_ALREADY_EXISTS,
+            )
+        return target, True
+
+    if existing:
+        raise _invalid_input("--activator is required to select an Activator.")
+    collision = _find_name_collision(args, source_workspace, rule_name)
+    if collision:
+        raise FabricCLIError(
+            f"An item named '{rule_name}' already exists in workspace '{source_workspace.path}'.",
+            fab_constant.ERROR_ALREADY_EXISTS,
+        )
+    return Item(rule_name, None, source_workspace, str(ItemType.REFLEX)), True
+
+
+def _find_name_collision(
+    args: Namespace, workspace: Workspace, display_name: str
+) -> bool:
+    response = workspace_api.ls_workspace_items(args, workspace.id)
+    items = _response_value(response.text, "workspace item listing")
+    return any(
+        item.get("displayName") == display_name or item.get("name") == display_name
+        for item in items
+    )
+
+
+def _create_activator_item(args: Namespace, item: Item) -> Item:
+    args.ws_id = item.workspace.id
+    args.item_uri = format_mapping[ItemType.REFLEX]
+    payload = {"displayName": item.short_name}
+    if item.folder_id:
+        payload["folderId"] = item.folder_id
+    response = item_api.create_item(args, json.dumps(payload), item_uri=True)
+    result = _response_object(response.text, "Activator item creation")
+    item_id = result.get("id")
+    if not isinstance(item_id, str) or not item_id:
+        raise FabricCLIError(
+            "Activator item creation completed without returning an item ID.",
+            fab_constant.ERROR_INVALID_DEFINITION_PAYLOAD,
+        )
+    return Item(item.short_name, item_id, item.parent, str(ItemType.REFLEX))
+
+
+def _list_search_workspaces(args: Namespace, source: FabricElement) -> list[Workspace]:
+    workspaces: dict[str, Workspace] = {}
+    source_workspace = _source_workspace(source)
+    workspaces[source_workspace.id] = source_workspace
+    for path in getattr(args, "search_workspace", []):
+        workspace = fab_handle_context.get_command_context(path)
+        if not isinstance(workspace, Workspace) or not workspace.id:
+            raise _invalid_input(
+                f"--search-workspace path '{path}' must resolve to a workspace."
+            )
+        workspaces[workspace.id] = workspace
+
+    if getattr(args, "activator", None):
+        selected_activator = fab_handle_context.get_command_context(args.activator)
+        if (
+            not isinstance(selected_activator, Item)
+            or selected_activator.item_type != ItemType.REFLEX
+        ):
+            raise _invalid_input("--activator must resolve to an Activator item.")
+        workspaces[selected_activator.workspace.id] = selected_activator.workspace
+    return list(workspaces.values())
+
+
+def _find_matches(args: Namespace, source: FabricElement) -> list[dict[str, Any]]:
+    source_id = source.id
+    activator_filter: Item | None = None
+    if getattr(args, "activator", None):
+        selected_activator = fab_handle_context.get_command_context(args.activator)
+        if not isinstance(selected_activator, Item) or not selected_activator.id:
+            raise _not_found(f"Activator '{args.activator}' was not found.")
+        if selected_activator.item_type != ItemType.REFLEX:
+            raise _invalid_input(
+                "--activator must point to an Activator (.Reflex) item."
+            )
+        activator_filter = selected_activator
+
+    matches: list[dict[str, Any]] = []
+    for workspace in _list_search_workspaces(args, source):
+        raw_items = _response_value(
+            workspace_api.ls_workspace_items(args, workspace.id).text,
+            "workspace item listing",
+        )
+        for raw_item in raw_items:
+            if raw_item.get("type") != str(ItemType.REFLEX):
+                continue
+            if activator_filter and raw_item.get("id") != activator_filter.id:
+                continue
+            item = Item(
+                raw_item.get("displayName") or raw_item.get("name") or "",
+                raw_item.get("id"),
+                workspace,
+                str(ItemType.REFLEX),
+            )
+            entities, parts = _load_entities(args, item)
+            matches.extend(_find_triggers_in_definition(item, entities, parts, source))
+    if activator_filter and not any(
+        match["activator"].id == activator_filter.id for match in matches
+    ):
+        # A selected Activator can live outside the source workspace enumeration
+        # only when explicitly selected; inspect it directly in that case.
+        if all(
+            workspace.id != activator_filter.workspace.id
+            for workspace in _list_search_workspaces(args, source)
+        ):
+            entities, parts = _load_entities(args, activator_filter)
+            matches.extend(
+                _find_triggers_in_definition(activator_filter, entities, parts, source)
+            )
+    if source_id is None:
+        raise _invalid_input("The source path does not identify a Fabric resource.")
+    return matches
+
+
+def _resolve_one(args: Namespace, source: FabricElement) -> dict[str, Any]:
+    matches = [
+        match
+        for match in _find_matches(args, source)
+        if match["rule"].get("uniqueIdentifier") == args.id
+    ]
+    if not matches:
+        raise _not_found(
+            f"No trigger with ID '{args.id}' is connected to source '{source.path}'."
+        )
+    if len(matches) > 1:
+        paths = sorted({match["activator"].path for match in matches})
+        raise _invalid_input(
+            f"Trigger ID '{args.id}' is ambiguous for source '{source.path}'. Matching Activators: "
+            + ", ".join(paths)
+            + ". Specify --activator to select one."
+        )
+    return matches[0]
+
+
+def _find_triggers_in_definition(
+    activator: Item,
+    entities: list[dict[str, Any]],
+    parts: list[dict[str, Any]],
+    source: FabricElement,
+) -> list[dict[str, Any]]:
+    sources = [
+        entity
+        for entity in entities
+        if entity.get("type")
+        in {
+            _REALTIME_HUB_SOURCE_TYPE,
+            "eventstreamSource-v1",
+            "kqlSource-v1",
+            "digitalTwinBuilderSource-v1",
+            "powerBiSource-v1",
+            "simulatorSource-v1",
+        }
+        and _source_matches(entity, source)
+    ]
+    triggers: list[dict[str, Any]] = []
+    for source_entity in sources:
+        source_id = source_entity["uniqueIdentifier"]
+        source_event_views = [
+            entity
+            for entity in entities
+            if _is_source_event_entity(entity)
+            and _has_reference(entity, "SourceReference", source_id)
+        ]
+        source_event_ids = {entity["uniqueIdentifier"] for entity in source_event_views}
+        for rule in entities:
+            if not _is_rule_entity(rule):
+                continue
+            referenced_events = {
+                entity_id
+                for entity_id in source_event_ids
+                if _has_reference(rule, "EventReference", entity_id)
+            }
+            if not referenced_events:
+                continue
+            source_event = next(
+                view
+                for view in source_event_views
+                if view["uniqueIdentifier"] in referenced_events
+            )
+            container_id = _container_id(source_entity) or _container_id(rule)
+            downstream = [
+                entity
+                for entity in entities
+                if entity["uniqueIdentifier"]
+                in _related_entity_ids(entities, rule, source_event, container_id)
+                and entity["uniqueIdentifier"]
+                not in {source_id, source_event["uniqueIdentifier"]}
+                and entity.get("type") != "container-v1"
+            ]
+            rule_name = _entity_payload(rule).get("name") or rule["uniqueIdentifier"]
+            triggers.append(
+                {
+                    "activator": activator,
+                    "parts": copy.deepcopy(parts),
+                    "entities": copy.deepcopy(entities),
+                    "source": source_entity,
+                    "source_event": source_event,
+                    "rule": rule,
+                    "rule_name": rule_name,
+                    "container_id": container_id,
+                    "downstream": downstream,
+                    "source_context": source,
+                }
+            )
+    return triggers
+
+
+def _source_matches(source_entity: dict[str, Any], source: FabricElement) -> bool:
+    payload = _entity_payload(source_entity)
+    if isinstance(source, Workspace):
+        connection = payload.get("connection", {})
+        return (
+            isinstance(connection, dict) and connection.get("workspaceId") == source.id
+        )
+    if not isinstance(source, Item):
+        return False
+    return _contains_keyed_value(payload, _ITEM_REFERENCE_KEYS, source.id)
+
+
+def _contains_keyed_value(value: Any, keys: set[str], target: str) -> bool:
+    if isinstance(value, dict):
+        return any(
+            (key in keys and child == target)
+            or _contains_keyed_value(child, keys, target)
+            for key, child in value.items()
+        )
+    if isinstance(value, list):
+        return any(_contains_keyed_value(child, keys, target) for child in value)
+    return False
+
+
+def _load_entities(
+    args: Namespace, item: Item
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    args.ws_id = item.workspace.id
+    args.id = item.id
+    args.format = None
+    args.item_uri = format_mapping[ItemType.REFLEX]
+    response = item_api.get_item_definition(args, item_uri=True)
+    definition_document = _response_object(response.text, "Activator definition")
+    definition = definition_document.get("definition")
+    if not isinstance(definition, dict) or not isinstance(
+        definition.get("parts"), list
+    ):
+        raise FabricCLIError(
+            f"Activator '{item.path}' returned no definition parts.",
+            fab_constant.ERROR_INVALID_DEFINITION_PAYLOAD,
+        )
+    parts = definition["parts"]
+    entity_part = next(
+        (
+            part
+            for part in parts
+            if isinstance(part, dict) and part.get("path") == _ENTITIES_PATH
+        ),
+        None,
+    )
+    if entity_part is None:
+        raise FabricCLIError(
+            f"Activator '{item.path}' has no {_ENTITIES_PATH} part.",
+            fab_constant.ERROR_INVALID_DEFINITION_PAYLOAD,
+        )
+    if (
+        sum(
+            1
+            for part in parts
+            if isinstance(part, dict) and part.get("path") == _ENTITIES_PATH
+        )
+        != 1
+    ):
+        raise FabricCLIError(
+            f"Activator '{item.path}' has multiple {_ENTITIES_PATH} parts.",
+            fab_constant.ERROR_INVALID_DEFINITION_PAYLOAD,
+        )
+    payload = entity_part.get("payload")
+    if not isinstance(payload, str):
+        raise FabricCLIError(
+            f"Activator '{item.path}' has an invalid {_ENTITIES_PATH} payload.",
+            fab_constant.ERROR_INVALID_DEFINITION_PAYLOAD,
+        )
+    try:
+        decoded = base64.b64decode(payload, validate=True).decode("utf-8")
+        raw_entities = json.loads(decoded)
+    except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as ex:
+        raise FabricCLIError(
+            f"Activator '{item.path}' has an invalid encoded {_ENTITIES_PATH} part.",
+            fab_constant.ERROR_INVALID_DEFINITION_PAYLOAD,
+        ) from ex
+    return decode_instances(raw_entities), copy.deepcopy(parts)
+
+
+def _write_entities(
+    args: Namespace,
+    item: Item,
+    parts: list[dict[str, Any]],
+    entities: list[dict[str, Any]],
+) -> None:
+    encoded_entities = encode_instances(entities)
+    payload = json.dumps(encoded_entities, separators=(",", ":"), ensure_ascii=False)
+    encoded_payload = base64.b64encode(payload.encode("utf-8")).decode("ascii")
+    updated_parts = copy.deepcopy(parts)
+    entity_part = next(
+        (
+            part
+            for part in updated_parts
+            if isinstance(part, dict) and part.get("path") == _ENTITIES_PATH
+        ),
+        None,
+    )
+    if entity_part is None:
+        entity_part = {
+            "path": _ENTITIES_PATH,
+            "payloadType": "InlineBase64",
+            "payload": encoded_payload,
+        }
+        updated_parts.append(entity_part)
+    else:
+        entity_part["payloadType"] = "InlineBase64"
+        entity_part["payload"] = encoded_payload
+    request_payload = json.dumps({"definition": {"parts": updated_parts}})
+    args.ws_id = item.workspace.id
+    args.id = item.id
+    args.item_uri = format_mapping[ItemType.REFLEX]
+    item_api.update_item_definition(args, request_payload, item_uri=True)
+
+
+def _validate_eventstream_stream_option(args: Namespace) -> str | None:
+    stream_name = getattr(args, "eventstream_stream", None)
+    if stream_name is not None and (
+        not isinstance(stream_name, str) or not stream_name.strip()
+    ):
+        raise _invalid_input("--eventstream-stream must be a non-empty stream name.")
+    return stream_name
+
+
+def _has_eventstream_source_options(args: Namespace) -> bool:
+    return getattr(args, "eventstream_stream", None) is not None
+
+
+def _load_eventstream_definition(
+    args: Namespace, eventstream: Item
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    if not eventstream.id or not eventstream.workspace.id:
+        raise _invalid_input("The Eventstream path must resolve to an item ID.")
+    args.ws_id = eventstream.workspace.id
+    args.id = eventstream.id
+    args.format = None
+    args.item_uri = format_mapping[ItemType.EVENTSTREAM]
+    response = item_api.get_item_definition(args, item_uri=True)
+    document = _response_object(response.text, "Eventstream definition")
+    definition = document.get("definition")
+    if not isinstance(definition, dict) or not isinstance(
+        definition.get("parts"), list
+    ):
+        raise FabricCLIError(
+            f"Eventstream '{eventstream.path}' returned no definition parts.",
+            fab_constant.ERROR_INVALID_DEFINITION_PAYLOAD,
+        )
+    parts = definition["parts"]
+    topology_parts = [
+        part
+        for part in parts
+        if isinstance(part, dict) and part.get("path") == "eventstream.json"
+    ]
+    if len(topology_parts) != 1:
+        raise FabricCLIError(
+            f"Eventstream '{eventstream.path}' must contain exactly one eventstream.json part.",
+            fab_constant.ERROR_INVALID_DEFINITION_PAYLOAD,
+        )
+    payload = topology_parts[0].get("payload")
+    if not isinstance(payload, str):
+        raise FabricCLIError(
+            f"Eventstream '{eventstream.path}' has an invalid eventstream.json payload.",
+            fab_constant.ERROR_INVALID_DEFINITION_PAYLOAD,
+        )
+    try:
+        topology = json.loads(base64.b64decode(payload, validate=True).decode("utf-8"))
+    except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as ex:
+        raise FabricCLIError(
+            f"Eventstream '{eventstream.path}' has an invalid encoded eventstream.json part.",
+            fab_constant.ERROR_INVALID_DEFINITION_PAYLOAD,
+        ) from ex
+    if not isinstance(topology, dict) or any(
+        not isinstance(topology.get(key), list)
+        or any(not isinstance(node, dict) for node in topology[key])
+        for key in ("sources", "streams", "operators", "destinations")
+    ):
+        raise FabricCLIError(
+            f"Eventstream '{eventstream.path}' returned an invalid topology.",
+            fab_constant.ERROR_INVALID_DEFINITION_PAYLOAD,
+        )
+    if any(not isinstance(part, dict) for part in parts):
+        raise FabricCLIError(
+            f"Eventstream '{eventstream.path}' returned an invalid definition part.",
+            fab_constant.ERROR_INVALID_DEFINITION_PAYLOAD,
+        )
+    return topology, copy.deepcopy(parts)
+
+
+def _write_eventstream_topology(
+    args: Namespace,
+    eventstream: Item,
+    parts: list[dict[str, Any]],
+    topology: dict[str, Any],
+) -> None:
+    updated_parts = copy.deepcopy(parts)
+    topology_part = next(
+        (part for part in updated_parts if part.get("path") == "eventstream.json"),
+        None,
+    )
+    if topology_part is None:
+        raise FabricCLIError(
+            f"Eventstream '{eventstream.path}' has no eventstream.json part.",
+            fab_constant.ERROR_INVALID_DEFINITION_PAYLOAD,
+        )
+    topology_part["payloadType"] = "InlineBase64"
+    topology_part["payload"] = base64.b64encode(
+        json.dumps(topology, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    ).decode("ascii")
+    request_payload = json.dumps(
+        {"definition": {"parts": updated_parts}}, separators=(",", ":")
+    )
+    args.ws_id = eventstream.workspace.id
+    args.id = eventstream.id
+    args.format = None
+    args.item_uri = format_mapping[ItemType.EVENTSTREAM]
+    item_api.update_item_definition(args, request_payload, item_uri=True)
+
+
+def _select_eventstream_stream(
+    topology: dict[str, Any], requested_name: str | None
+) -> str:
+    streams = topology.get("streams")
+    if not isinstance(streams, list) or not streams:
+        raise _invalid_input("The Eventstream topology has no output streams.")
+    stream_names: list[str] = []
+    for stream in streams:
+        if not isinstance(stream, dict) or stream.get("type") not in {
+            "DefaultStream",
+            "DerivedStream",
+        }:
+            raise FabricCLIError(
+                "The Eventstream topology has invalid or duplicate output stream names.",
+                fab_constant.ERROR_INVALID_DEFINITION_PAYLOAD,
+            )
+        name = stream.get("name")
+        if not isinstance(name, str) or not name:
+            raise FabricCLIError(
+                "The Eventstream topology has invalid or duplicate output stream names.",
+                fab_constant.ERROR_INVALID_DEFINITION_PAYLOAD,
+            )
+        stream_names.append(name)
+    if len(set(stream_names)) != len(stream_names):
+        raise FabricCLIError(
+            "The Eventstream topology has invalid or duplicate output stream names.",
+            fab_constant.ERROR_INVALID_DEFINITION_PAYLOAD,
+        )
+    if requested_name is not None:
+        if requested_name not in stream_names:
+            raise _invalid_input(
+                f"Eventstream output stream '{requested_name}' was not found."
+            )
+        return requested_name
+    if len(stream_names) != 1:
+        raise _invalid_input(
+            "The Eventstream has multiple output streams; specify "
+            "--eventstream-stream <name>."
+        )
+    return stream_names[0]
+
+
+def _new_eventstream_destination_name(topology: dict[str, Any]) -> str:
+    existing_names = {
+        node["name"]
+        for kind in ("sources", "streams", "operators", "destinations")
+        for node in topology[kind]
+        if isinstance(node, dict) and isinstance(node.get("name"), str)
+    }
+    while True:
+        name = f"Activator{uuid.uuid4().hex[:12]}"
+        if name not in existing_names:
+            return name
+
+
+def _provision_eventstream_source(
+    args: Namespace,
+    eventstream: Item,
+    activator: Item,
+    stream_name: str | None,
+    existing_entities: list[dict[str, Any]],
+) -> tuple[
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+    dict[str, Any],
+    dict[str, Any],
+    str,
+    str,
+]:
+    if not eventstream.id or not activator.id or not activator.workspace.id:
+        raise _invalid_input(
+            "The Eventstream and target Activator must resolve to item IDs."
+        )
+    topology, eventstream_parts = _load_eventstream_definition(args, eventstream)
+    selected_stream = _select_eventstream_stream(topology, stream_name)
+    existing_destination_ids_in_order = [
+        destination.get("id") for destination in topology["destinations"]
+    ]
+    if any(
+        not isinstance(destination_id, str) or not destination_id
+        for destination_id in existing_destination_ids_in_order
+    ) or len(set(existing_destination_ids_in_order)) != len(
+        existing_destination_ids_in_order
+    ):
+        raise _invalid_input(
+            "Cannot add an Activator destination safely because existing "
+            "Eventstream destinations have missing or duplicate generated IDs."
+        )
+    existing_destination_ids = set(existing_destination_ids_in_order)
+    destination_name = _new_eventstream_destination_name(topology)
+    topology["destinations"].append(
+        {
+            "name": destination_name,
+            "type": "Activator",
+            "properties": {
+                "workspaceId": activator.workspace.id,
+                "itemId": activator.id,
+                "inputSerialization": {
+                    "type": "Json",
+                    "properties": {"encoding": "UTF8"},
+                },
+            },
+            "inputNodes": [{"name": selected_stream}],
+        }
+    )
+    _write_eventstream_topology(args, eventstream, eventstream_parts, topology)
+
+    updated_topology, _ = _load_eventstream_definition(args, eventstream)
+    destination_matches = [
+        destination
+        for destination in updated_topology["destinations"]
+        if isinstance(destination, dict) and destination.get("name") == destination_name
+    ]
+    if len(destination_matches) != 1 or not isinstance(
+        destination_matches[0].get("id"), str
+    ):
+        raise FabricCLIError(
+            f"Eventstream destination '{destination_name}' was submitted, but its "
+            "generated ID could not be read back; the Eventstream may be partially provisioned.",
+            fab_constant.ERROR_INVALID_DEFINITION_PAYLOAD,
+        )
+    destination_id = destination_matches[0]["id"]
+    readback_destination = destination_matches[0]
+    readback_properties = readback_destination.get("properties")
+    readback_other_ids = {
+        destination.get("id")
+        for destination in updated_topology["destinations"]
+        if destination.get("id") != destination_id
+    }
+    if (
+        readback_destination.get("type") != "Activator"
+        or not isinstance(readback_properties, dict)
+        or readback_properties.get("workspaceId") != activator.workspace.id
+        or readback_properties.get("itemId") != activator.id
+        or readback_destination.get("inputNodes") != [{"name": selected_stream}]
+        or readback_other_ids != existing_destination_ids
+    ):
+        raise FabricCLIError(
+            f"Eventstream destination '{destination_name}' was added, but readback "
+            "did not preserve the requested binding and existing destinations.",
+            fab_constant.ERROR_INVALID_DEFINITION_PAYLOAD,
+        )
+
+    updated_entities, activator_parts = _load_entities(args, activator)
+    previous_ids = {
+        entity["uniqueIdentifier"]
+        for entity in existing_entities
+        if isinstance(entity.get("uniqueIdentifier"), str)
+    }
+    sources = [
+        entity
+        for entity in updated_entities
+        if entity.get("type") == "eventstreamSource-v1"
+        and entity.get("uniqueIdentifier") not in previous_ids
+        and isinstance(_entity_payload(entity).get("metadata"), dict)
+        and _entity_payload(entity)["metadata"].get("eventstreamArtifactId")
+        == eventstream.id
+    ]
+    if len(sources) != 1:
+        raise FabricCLIError(
+            f"Eventstream destination '{destination_name}' (ID {destination_id}) "
+            "was provisioned, but the Activator did not return exactly one new "
+            "source entity for it.",
+            fab_constant.ERROR_INVALID_DEFINITION_PAYLOAD,
+        )
+    source = sources[0]
+    if source["uniqueIdentifier"] != destination_id:
+        raise FabricCLIError(
+            f"Eventstream destination '{destination_name}' (ID {destination_id}) "
+            "was provisioned, but its generated ID did not match the Activator "
+            "source ID; trigger creation cannot safely continue.",
+            fab_constant.ERROR_INVALID_DEFINITION_PAYLOAD,
+        )
+    source_events = [
+        entity
+        for entity in updated_entities
+        if _is_source_event_entity(entity)
+        and entity["uniqueIdentifier"] not in previous_ids
+        and _has_reference(entity, "SourceReference", source["uniqueIdentifier"])
+    ]
+    if len(source_events) != 1:
+        raise FabricCLIError(
+            f"Eventstream destination '{destination_name}' (ID {destination_id}) "
+            "was provisioned, but the Activator did not return exactly one "
+            "matching SourceEvent.",
+            fab_constant.ERROR_INVALID_DEFINITION_PAYLOAD,
+        )
+    return (
+        updated_entities,
+        activator_parts,
+        source,
+        source_events[0],
+        destination_name,
+        destination_id,
+    )
+
+
+def _build_eventstream_rule_entities(
+    input_entities: list[dict[str, Any]],
+    source_event_id: str,
+    should_run: bool,
+) -> list[dict[str, Any]]:
+    entities = copy.deepcopy(input_entities)
+    _replace_event_placeholder(entities, source_event_id)
+    for entity in entities:
+        if _is_rule_entity(entity):
+            definition = _entity_definition(entity)
+            settings = definition.get("settings")
+            if settings is None:
+                settings = {}
+                definition["settings"] = settings
+            if not isinstance(settings, dict):
+                raise _invalid_input(
+                    "The trigger Rule payload.definition.settings must be an object."
+                )
+            settings["shouldRun"] = should_run
+    _validate_entity_ids(entities)
+    return entities
+
+
+def _remove_eventstream_destination(args: Namespace, match: dict[str, Any]) -> bool:
+    source = match["source"]
+    eventstream = match.get("source_context")
+    if (
+        not isinstance(eventstream, Item)
+        or eventstream.item_type != ItemType.EVENTSTREAM
+    ):
+        raise _invalid_input(
+            "The Eventstream source path is required to remove its destination."
+        )
+    metadata = _entity_payload(source).get("metadata")
+    if (
+        not isinstance(metadata, dict)
+        or metadata.get("eventstreamArtifactId") != eventstream.id
+    ):
+        raise _invalid_input(
+            "The Activator source does not identify the selected Eventstream artifact."
+        )
+    source_id = source.get("uniqueIdentifier")
+    if not isinstance(source_id, str):
+        raise FabricCLIError(
+            "The Eventstream source entity has no uniqueIdentifier.",
+            fab_constant.ERROR_INVALID_DEFINITION_PAYLOAD,
+        )
+
+    source_events = {
+        entity["uniqueIdentifier"]
+        for entity in match["entities"]
+        if _is_source_event_entity(entity)
+        and _has_reference(entity, "SourceReference", source_id)
+    }
+    for entity in match["entities"]:
+        if (
+            _is_rule_entity(entity)
+            and entity.get("uniqueIdentifier") != match["rule"].get("uniqueIdentifier")
+            and any(
+                _has_reference(entity, "EventReference", event_id)
+                for event_id in source_events
+            )
+        ):
+            return False
+
+    topology, parts = _load_eventstream_definition(args, eventstream)
+    matching_destinations = [
+        destination
+        for destination in topology["destinations"]
+        if isinstance(destination, dict) and destination.get("id") == source_id
+    ]
+    if len(matching_destinations) != 1:
+        raise _invalid_input(
+            "Cannot delete this Eventstream trigger safely: the generated source ID "
+            "does not identify exactly one upstream destination."
+        )
+    destination = matching_destinations[0]
+    properties = destination.get("properties")
+    if (
+        destination.get("type") != "Activator"
+        or not isinstance(properties, dict)
+        or properties.get("itemId") != match["activator"].id
+        or properties.get("workspaceId") != match["activator"].workspace.id
+    ):
+        raise _invalid_input(
+            "Cannot delete this Eventstream trigger safely: the matching destination "
+            "does not target the selected Activator."
+        )
+    existing_destination_ids = [node.get("id") for node in topology["destinations"]]
+    if any(
+        not isinstance(destination_id, str) or not destination_id
+        for destination_id in existing_destination_ids
+    ) or len(set(existing_destination_ids)) != len(existing_destination_ids):
+        raise _invalid_input(
+            "Cannot delete this Eventstream trigger safely because an existing "
+            "destination has a missing or duplicate generated ID."
+        )
+    other_destination_ids = {
+        node.get("id")
+        for node in topology["destinations"]
+        if isinstance(node, dict) and node is not destination
+    }
+    updated_topology = copy.deepcopy(topology)
+    updated_topology["destinations"] = [
+        node for node in updated_topology["destinations"] if node.get("id") != source_id
+    ]
+    _write_eventstream_topology(args, eventstream, parts, updated_topology)
+
+    verified_topology, _ = _load_eventstream_definition(args, eventstream)
+    remaining_ids = {
+        node.get("id")
+        for node in verified_topology["destinations"]
+        if isinstance(node, dict)
+    }
+    if source_id in remaining_ids or other_destination_ids != remaining_ids:
+        raise FabricCLIError(
+            "Eventstream destination removal could not be verified after the "
+            "topology update; the Activator definition has not yet been changed.",
+            fab_constant.ERROR_INVALID_DEFINITION_PAYLOAD,
+        )
+    return True
+
+
+def _build_workspace_event_entities(
+    input_entities: list[dict[str, Any]],
+    workspace: Workspace,
+    tenant_id: str,
+    event_group_type: str,
+    event_types: list[str],
+    should_run: bool,
+    occupied_ids: set[str],
+) -> list[dict[str, Any]]:
+    if not isinstance(event_group_type, str) or not event_group_type.strip():
+        raise _invalid_input("--event-group-type must be a non-empty string.")
+    rule_payload = _entity_payload(
+        next(entity for entity in input_entities if _is_rule_entity(entity))
+    )
+    rule_name = rule_payload.get("name")
+    if not isinstance(rule_name, str) or not rule_name.strip():
+        raise _invalid_input("The trigger Rule must have a non-empty payload.name.")
+    container_id, source_id, event_id, step_id = _new_identifiers(occupied_ids, 4)
+    _replace_event_placeholder(input_entities, event_id)
+    container = {
+        "uniqueIdentifier": container_id,
+        "type": "container-v1",
+        "payload": {"name": rule_name, "type": "rthSubscriptions"},
+    }
+    parent_container = {"targetUniqueIdentifier": container_id}
+    source = {
+        "uniqueIdentifier": source_id,
+        "type": _REALTIME_HUB_SOURCE_TYPE,
+        "payload": {
+            "name": rule_name,
+            "connection": {
+                "scope": "Workspace",
+                "tenantId": tenant_id,
+                "workspaceId": workspace.id,
+                "eventGroupType": event_group_type,
+            },
+            "filterSettings": {
+                "eventTypes": [{"name": event_type} for event_type in event_types],
+                "filters": [],
+            },
+            "parentContainer": copy.deepcopy(parent_container),
+        },
+    }
+    source_event = {
+        "uniqueIdentifier": event_id,
+        "type": "timeSeriesView-v1",
+        "payload": {
+            "name": f"{rule_name} source event",
+            "parentContainer": copy.deepcopy(parent_container),
+            "definition": {
+                "type": "Event",
+                "instance": {
+                    "templateId": _SOURCE_EVENT_TEMPLATE,
+                    "templateVersion": "1.2.4",
+                    "steps": [
+                        {
+                            "name": "SourceEventStep",
+                            "id": step_id,
+                            "rows": [
+                                {
+                                    "name": "SourceSelector",
+                                    "kind": "SourceReference",
+                                    "arguments": [
+                                        {
+                                            "name": "entityId",
+                                            "type": "string",
+                                            "value": source_id,
+                                        }
+                                    ],
+                                }
+                            ],
+                        }
+                    ],
+                },
+            },
+        },
+    }
+    for entity in input_entities:
+        payload = _entity_payload(entity)
+        if not isinstance(entity.get("payload"), dict):
+            raise _invalid_input(
+                f"Trigger entity '{entity['uniqueIdentifier']}' must have an object payload."
+            )
+        payload["parentContainer"] = copy.deepcopy(parent_container)
+        if _is_rule_entity(entity):
+            definition = _entity_definition(entity)
+            settings = definition.get("settings")
+            if settings is None:
+                settings = {}
+                definition["settings"] = settings
+            if not isinstance(settings, dict):
+                raise _invalid_input(
+                    "The trigger Rule payload.definition.settings must be an object."
+                )
+            settings["shouldRun"] = should_run
+    result = [container, source, source_event, *input_entities]
+    _validate_entity_ids(result)
+    return result
+
+
+def _build_kql_source_entities(
+    input_entities: list[dict[str, Any]],
+    kql_database: Item,
+    query: str,
+    interval: int,
+    query_parameters: list[dict[str, Any]],
+    time_field: str | None,
+    ingestion_delay: int | None,
+    should_run: bool,
+    occupied_ids: set[str],
+) -> list[dict[str, Any]]:
+    if not kql_database.id:
+        raise _invalid_input("The KQL Database path must resolve to an item ID.")
+    source_payload: dict[str, Any] = {
+        "runSettings": {"executionIntervalInSeconds": interval},
+        "query": {"queryString": query},
+        "eventhouseItem": {
+            "itemId": kql_database.id,
+            "workspaceId": kql_database.workspace.id,
+            "itemType": "KustoDatabase",
+        },
+        "queryParameters": copy.deepcopy(query_parameters),
+    }
+    if time_field:
+        event_time_settings: dict[str, Any] = {"timeFieldName": time_field}
+        if ingestion_delay is not None:
+            event_time_settings["ingestionDelayInSeconds"] = ingestion_delay
+        source_payload["eventTimeSettings"] = event_time_settings
+    return _build_containerized_source_entities(
+        input_entities,
+        source_type="kqlSource-v1",
+        source_payload=source_payload,
+        container_type="kqlQueries",
+        should_run=should_run,
+        occupied_ids=occupied_ids,
+    )
+
+
+def _build_powerbi_source_entities(
+    input_entities: list[dict[str, Any]],
+    report: Item,
+    query: dict[str, Any],
+    metric_definition: dict[str, Any],
+    dataset_id: str,
+    page_id: str,
+    visual_id: str,
+    measure_name: str,
+    interval: int,
+    dimension_value: str | None,
+    time_axis_filter_template: str | None,
+    ingestion_delay: int | None,
+    should_run: bool,
+    occupied_ids: set[str],
+) -> list[dict[str, Any]]:
+    source_payload: dict[str, Any] = {
+        "runSettings": {"executionIntervalInSeconds": interval},
+        "query": {
+            "queryString": json.dumps(query, separators=(",", ":"), ensure_ascii=False)
+        },
+        "metricDefinition": json.dumps(
+            metric_definition, separators=(",", ":"), ensure_ascii=False
+        ),
+        "datasetId": dataset_id,
+        "reportWorkspaceId": report.workspace.id,
+        "reportId": report.id,
+        "pageId": page_id,
+        "visualId": visual_id,
+        "measureName": measure_name,
+        "metadata": {
+            "datasetId": dataset_id,
+            "reportWorkspaceId": report.workspace.id,
+            "reportId": report.id,
+            "pageId": page_id,
+            "visualId": visual_id,
+            "measureName": measure_name,
+        },
+    }
+    if dimension_value is not None:
+        source_payload["dimensionValue"] = dimension_value
+    if time_axis_filter_template is not None:
+        event_time_settings: dict[str, Any] = {
+            "timeAxisFilterTemplate": time_axis_filter_template
+        }
+        if ingestion_delay is not None:
+            event_time_settings["ingestionDelayInSeconds"] = ingestion_delay
+        source_payload["eventTimeSettings"] = event_time_settings
+    return _build_containerized_source_entities(
+        input_entities,
+        source_type="powerBiSource-v1",
+        source_payload=source_payload,
+        container_type="pbiMetrics",
+        should_run=should_run,
+        occupied_ids=occupied_ids,
+    )
+
+
+def _build_containerized_source_entities(
+    input_entities: list[dict[str, Any]],
+    source_type: str,
+    source_payload: dict[str, Any],
+    container_type: str,
+    should_run: bool,
+    occupied_ids: set[str],
+) -> list[dict[str, Any]]:
+    rule_payload = _entity_payload(
+        next(entity for entity in input_entities if _is_rule_entity(entity))
+    )
+    rule_name = rule_payload.get("name")
+    if not isinstance(rule_name, str) or not rule_name.strip():
+        raise _invalid_input("The trigger Rule must have a non-empty payload.name.")
+    container_id, source_id, event_id, step_id = _new_identifiers(occupied_ids, 4)
+    _replace_event_placeholder(input_entities, event_id)
+    parent_container = {"targetUniqueIdentifier": container_id}
+    container = {
+        "uniqueIdentifier": container_id,
+        "type": "container-v1",
+        "payload": {"name": rule_name, "type": container_type},
+    }
+    source = {
+        "uniqueIdentifier": source_id,
+        "type": source_type,
+        "payload": {
+            "name": rule_name,
+            **copy.deepcopy(source_payload),
+            "parentContainer": copy.deepcopy(parent_container),
+        },
+    }
+    source_event = {
+        "uniqueIdentifier": event_id,
+        "type": "timeSeriesView-v1",
+        "payload": {
+            "name": f"{rule_name} source event",
+            "parentContainer": copy.deepcopy(parent_container),
+            "definition": {
+                "type": "Event",
+                "instance": {
+                    "templateId": _SOURCE_EVENT_TEMPLATE,
+                    "templateVersion": "1.2.4",
+                    "steps": [
+                        {
+                            "name": "SourceEventStep",
+                            "id": step_id,
+                            "rows": [
+                                {
+                                    "name": "SourceSelector",
+                                    "kind": "SourceReference",
+                                    "arguments": [
+                                        {
+                                            "name": "entityId",
+                                            "type": "string",
+                                            "value": source_id,
+                                        }
+                                    ],
+                                }
+                            ],
+                        }
+                    ],
+                },
+            },
+        },
+    }
+    for entity in input_entities:
+        payload = entity.get("payload")
+        if not isinstance(payload, dict):
+            raise _invalid_input(
+                f"Trigger entity '{entity['uniqueIdentifier']}' must have an object payload."
+            )
+        payload["parentContainer"] = copy.deepcopy(parent_container)
+        if _is_rule_entity(entity):
+            definition = _entity_definition(entity)
+            settings = definition.get("settings")
+            if settings is None:
+                settings = {}
+                definition["settings"] = settings
+            if not isinstance(settings, dict):
+                raise _invalid_input(
+                    "The trigger Rule payload.definition.settings must be an object."
+                )
+            settings["shouldRun"] = should_run
+    result = [container, source, source_event, *input_entities]
+    _validate_entity_ids(result)
+    return result
+
+
+def _update_workspace_source_settings(
+    entities: list[dict[str, Any]],
+    match: dict[str, Any],
+    event_types: list[str] | None,
+    event_group_type: str | None,
+) -> list[dict[str, Any]]:
+    source = next(
+        entity
+        for entity in entities
+        if entity["uniqueIdentifier"] == match["source"]["uniqueIdentifier"]
+    )
+    if source.get("type") != _REALTIME_HUB_SOURCE_TYPE:
+        raise _invalid_input(
+            "Source-setting updates are currently supported only for Real-Time Hub workspace event triggers."
+        )
+    payload = _entity_payload(source)
+    connection = payload.get("connection")
+    if not isinstance(connection, dict) or connection.get("scope") != "Workspace":
+        raise _invalid_input(
+            "Source-setting updates are currently supported only for Real-Time Hub workspace event triggers."
+        )
+    if event_types is not None:
+        normalized_event_types = _validate_event_types(event_types)
+        filter_settings = payload.setdefault("filterSettings", {})
+        if not isinstance(filter_settings, dict):
+            raise _invalid_input("The source filterSettings value must be an object.")
+        filter_settings["eventTypes"] = [
+            {"name": event_type} for event_type in normalized_event_types
+        ]
+    if event_group_type is not None:
+        if not event_group_type.strip():
+            raise _invalid_input("--event-group-type must be a non-empty string.")
+        connection["eventGroupType"] = event_group_type
+
+    old_id = source["uniqueIdentifier"]
+    other_source_events = [
+        entity
+        for entity in entities
+        if _is_source_event_entity(entity)
+        and _has_reference(entity, "SourceReference", old_id)
+        and entity["uniqueIdentifier"] != match["source_event"]["uniqueIdentifier"]
+    ]
+    if other_source_events:
+        raise _invalid_input(
+            "Cannot change source settings because the source is shared by another SourceEvent view."
+        )
+    new_id = _new_identifiers({entity["uniqueIdentifier"] for entity in entities}, 1)[0]
+    source["uniqueIdentifier"] = new_id
+    for entity in entities:
+        if _is_source_event_entity(entity):
+            _rewrite_reference(entity, "SourceReference", old_id, new_id)
+    return entities
+
+
+def _update_kql_source_settings(
+    entities: list[dict[str, Any]],
+    match: dict[str, Any],
+    args: Namespace,
+) -> list[dict[str, Any]]:
+    source_id = match["source"]["uniqueIdentifier"]
+    source = next(
+        entity for entity in entities if entity["uniqueIdentifier"] == source_id
+    )
+    if source.get("type") != "kqlSource-v1":
+        raise _invalid_input(
+            "KQL source settings can only update a kqlSource-v1 entity."
+        )
+    payload = _entity_payload(source)
+    if getattr(args, "snapshot", False):
+        if (
+            getattr(args, "time_field", None) is not None
+            or getattr(args, "ingestion_delay", None) is not None
+        ):
+            raise _invalid_input(
+                "--snapshot cannot be combined with --time-field or --ingestion-delay."
+            )
+        if getattr(
+            args, "query_parameters_json", None
+        ) is not None and _parse_kql_query_parameters(args.query_parameters_json):
+            raise _invalid_input(
+                "--snapshot cannot be combined with non-empty --query-parameters."
+            )
+        payload.pop("eventTimeSettings", None)
+        payload["queryParameters"] = []
+
+    if getattr(args, "query", None) is not None:
+        if not isinstance(args.query, str) or not args.query.strip():
+            raise _invalid_input("--query must be a non-empty KQL query.")
+        query = payload.get("query")
+        if not isinstance(query, dict):
+            query = {}
+            payload["query"] = query
+        query["queryString"] = args.query
+
+    if getattr(args, "interval", None) is not None:
+        if (
+            isinstance(args.interval, bool)
+            or not isinstance(args.interval, int)
+            or not 60 <= args.interval <= 86400
+        ):
+            raise _invalid_input(
+                "--interval must be an integer from 60 through 86400 seconds."
+            )
+        run_settings = payload.get("runSettings")
+        if not isinstance(run_settings, dict):
+            run_settings = {}
+            payload["runSettings"] = run_settings
+        run_settings["executionIntervalInSeconds"] = args.interval
+
+    query_parameters = payload.get("queryParameters", [])
+    if not isinstance(query_parameters, list):
+        raise _invalid_input("The current KQL queryParameters value must be an array.")
+    if getattr(args, "query_parameters_json", None) is not None and not getattr(
+        args, "snapshot", False
+    ):
+        query_parameters = _parse_kql_query_parameters(args.query_parameters_json)
+        payload["queryParameters"] = copy.deepcopy(query_parameters)
+
+    event_time_settings = payload.get("eventTimeSettings")
+    if event_time_settings is not None and not isinstance(event_time_settings, dict):
+        raise _invalid_input(
+            "The current KQL eventTimeSettings value must be an object."
+        )
+    time_field = getattr(args, "time_field", None)
+    if time_field is not None:
+        if not isinstance(time_field, str) or not time_field.strip():
+            raise _invalid_input("--time-field must be a non-empty column name.")
+        if event_time_settings is None:
+            event_time_settings = {}
+            payload["eventTimeSettings"] = event_time_settings
+        event_time_settings["timeFieldName"] = time_field
+    ingestion_delay = getattr(args, "ingestion_delay", None)
+    if ingestion_delay is not None:
+        if (
+            isinstance(ingestion_delay, bool)
+            or not isinstance(ingestion_delay, int)
+            or ingestion_delay < 0
+        ):
+            raise _invalid_input("--ingestion-delay must be a non-negative integer.")
+        if event_time_settings is None:
+            raise _invalid_input("--ingestion-delay requires a KQL event-time setting.")
+        event_time_settings["ingestionDelayInSeconds"] = ingestion_delay
+    time_field_value = (
+        event_time_settings.get("timeFieldName")
+        if isinstance(event_time_settings, dict)
+        else None
+    )
+    if time_field_value is not None and (
+        not isinstance(time_field_value, str) or not time_field_value.strip()
+    ):
+        raise _invalid_input(
+            "The current KQL timeFieldName must be a non-empty string."
+        )
+    _validate_kql_time_axis(query_parameters, time_field_value)
+    _validate_kql_source_payload(payload)
+    return entities
+
+
+def _validate_kql_source_payload(payload: dict[str, Any]) -> None:
+    query = payload.get("query")
+    if (
+        not isinstance(query, dict)
+        or not isinstance(query.get("queryString"), str)
+        or not query["queryString"].strip()
+    ):
+        raise _invalid_input("The KQL source requires a non-empty query.queryString.")
+    run_settings = payload.get("runSettings")
+    interval = (
+        run_settings.get("executionIntervalInSeconds")
+        if isinstance(run_settings, dict)
+        else None
+    )
+    if (
+        isinstance(interval, bool)
+        or not isinstance(interval, int)
+        or not 60 <= interval <= 86400
+    ):
+        raise _invalid_input(
+            "The KQL source execution interval must be from 60 through 86400 seconds."
+        )
+    query_parameters = _parse_kql_query_parameters(
+        json.dumps(payload.get("queryParameters", []))
+    )
+    event_time_settings = payload.get("eventTimeSettings")
+    if event_time_settings is not None and not isinstance(event_time_settings, dict):
+        raise _invalid_input("The KQL eventTimeSettings value must be an object.")
+    time_field = (
+        event_time_settings.get("timeFieldName")
+        if isinstance(event_time_settings, dict)
+        else None
+    )
+    if time_field is not None and (
+        not isinstance(time_field, str) or not time_field.strip()
+    ):
+        raise _invalid_input("The KQL timeFieldName must be a non-empty string.")
+    _validate_kql_time_axis(query_parameters, time_field)
+
+
+def _validate_updated_trigger(
+    entities: list[dict[str, Any]], rule_id: str, original_match: dict[str, Any]
+) -> None:
+    matches = _find_triggers_in_definition(
+        original_match["activator"],
+        entities,
+        original_match["parts"],
+        original_match["source_context"],
+    )
+    matches = [
+        match for match in matches if match["rule"]["uniqueIdentifier"] == rule_id
+    ]
+    if len(matches) != 1:
+        raise _invalid_input(
+            "The update would remove or disconnect a required Rule, SourceEvent, or source reference."
+        )
+    rule = matches[0]["rule"]
+    instance = _entity_definition(rule).get("instance")
+    if not isinstance(instance, dict) or instance.get("templateId") != _RULE_TEMPLATE:
+        raise _invalid_input(
+            "The updated trigger must retain an object-form EventTrigger definition.instance."
+        )
+
+
+def _set_running_state(
+    args: Namespace, match: dict[str, Any], should_run: bool
+) -> None:
+    entities = copy.deepcopy(match["entities"])
+    rule = next(
+        entity
+        for entity in entities
+        if entity["uniqueIdentifier"] == match["rule"]["uniqueIdentifier"]
+    )
+    settings = _entity_definition(rule).setdefault("settings", {})
+    if not isinstance(settings, dict):
+        raise _invalid_input("The trigger Rule settings value must be an object.")
+    settings["shouldRun"] = should_run
+    _write_entities(args, match["activator"], match["parts"], entities)
+    fab_ui.print_output_format(
+        args,
+        message=f"Trigger '{match['rule_name']}' {'started' if should_run else 'stopped'}",
+        data={
+            **_trigger_summary(_refresh_match(match, entities)),
+            "state": "Running" if should_run else "Stopped",
+        },
+        show_headers=True,
+    )
+
+
+def _delete_trigger_entities(
+    entities: list[dict[str, Any]], match: dict[str, Any]
+) -> list[dict[str, Any]]:
+    rule_id = match["rule"]["uniqueIdentifier"]
+    container_id = match.get("container_id")
+    candidates = _related_entity_ids(
+        entities, match["rule"], match["source_event"], container_id
+    )
+    candidates.update(
+        {
+            rule_id,
+            match["source"]["uniqueIdentifier"],
+            match["source_event"]["uniqueIdentifier"],
+        }
+    )
+    if container_id:
+        container_rules = [
+            entity
+            for entity in entities
+            if _is_rule_entity(entity) and _container_id(entity) == container_id
+        ]
+        if len(container_rules) == 1:
+            candidates.update(
+                entity["uniqueIdentifier"]
+                for entity in entities
+                if _container_id(entity) == container_id
+            )
+
+    protected: set[str] = set()
+    for entity in entities:
+        if (
+            entity["uniqueIdentifier"] not in candidates
+            or entity["uniqueIdentifier"] == rule_id
+        ):
+            continue
+        if any(
+            other["uniqueIdentifier"] != rule_id
+            and other["uniqueIdentifier"] not in candidates
+            and _contains_value(other, entity["uniqueIdentifier"])
+            for other in entities
+        ) or any(
+            _is_rule_entity(other)
+            and other["uniqueIdentifier"] != rule_id
+            and _contains_value(
+                _entity_definition(other).get("instance"), entity["uniqueIdentifier"]
+            )
+            for other in entities
+        ):
+            protected.add(entity["uniqueIdentifier"])
+    changed = True
+    while changed:
+        changed = False
+        for entity in entities:
+            entity_id = entity["uniqueIdentifier"]
+            if entity_id in protected:
+                for candidate_id in candidates.difference(protected):
+                    if _contains_value(entity, candidate_id):
+                        protected.add(candidate_id)
+                        changed = True
+    removable = candidates.difference(protected)
+    removable.add(rule_id)
+    remaining = [
+        entity for entity in entities if entity["uniqueIdentifier"] not in removable
+    ]
+    if container_id and not any(
+        _container_id(entity) == container_id for entity in remaining
+    ):
+        remaining = [
+            entity
+            for entity in remaining
+            if not (
+                entity.get("type") == "container-v1"
+                and entity["uniqueIdentifier"] == container_id
+            )
+        ]
+    return remaining
+
+
+def _related_entity_ids(
+    entities: list[dict[str, Any]],
+    rule: dict[str, Any],
+    source_event: dict[str, Any],
+    container_id: str | None,
+) -> set[str]:
+    by_id = {entity["uniqueIdentifier"]: entity for entity in entities}
+    rule_id = rule["uniqueIdentifier"]
+    source_event_id = source_event["uniqueIdentifier"]
+    related = {rule_id, source_event_id}
+    pending = list(_entity_reference_ids(rule))
+    while pending:
+        entity_id = pending.pop()
+        if entity_id in related or entity_id not in by_id:
+            continue
+        entity = by_id[entity_id]
+        if container_id and _container_id(entity) not in {None, container_id}:
+            continue
+        if _is_rule_entity(entity):
+            continue
+        related.add(entity_id)
+        pending.extend(_entity_reference_ids(entity))
+    if (
+        container_id
+        and sum(
+            1
+            for entity in entities
+            if _is_rule_entity(entity) and _container_id(entity) == container_id
+        )
+        == 1
+    ):
+        related.update(
+            entity["uniqueIdentifier"]
+            for entity in entities
+            if _container_id(entity) == container_id
+        )
+    return related
+
+
+def _entity_reference_ids(entity: dict[str, Any]) -> set[str]:
+    instance = _entity_definition(entity).get("instance")
+    identifiers = set()
+    for argument in _walk_dicts(instance):
+        if argument.get("name") in {
+            "entityId",
+            "fabricJobConnectionDocumentId",
+            "actionEntityId",
+            "actionId",
+        } and isinstance(argument.get("value"), str):
+            identifiers.add(argument["value"])
+    return identifiers
+
+
+def _action_dependency_ids(rule: dict[str, Any]) -> set[str]:
+    instance = _entity_definition(rule).get("instance")
+    result: set[str] = set()
+    for value in _walk_dicts(instance):
+        if value.get("name") in {
+            "fabricJobConnectionDocumentId",
+            "actionEntityId",
+            "actionId",
+        } and isinstance(value.get("value"), str):
+            result.add(value["value"])
+    return result
+
+
+def _trigger_summary(match: dict[str, Any]) -> dict[str, Any]:
+    settings = _entity_definition(match["rule"]).get("settings", {})
+    state = (
+        "Running"
+        if isinstance(settings, dict) and settings.get("shouldRun")
+        else "Stopped"
+    )
+    return {
+        "id": match["rule"]["uniqueIdentifier"],
+        "name": match["rule_name"],
+        "state": state,
+        "activator": {
+            "id": match["activator"].id,
+            "path": match["activator"].path,
+        },
+        "sourceType": match["source"].get("type"),
+    }
+
+
+def _trigger_details(match: dict[str, Any]) -> dict[str, Any]:
+    entities = copy.deepcopy(match["downstream"])
+    source_event_id = match["source_event"]["uniqueIdentifier"]
+    for entity in entities:
+        _rewrite_reference(
+            entity,
+            "EventReference",
+            source_event_id,
+            _SOURCE_EVENT_PLACEHOLDER,
+        )
+    return {
+        **_trigger_summary(match),
+        "sourceSettings": copy.deepcopy(_entity_payload(match["source"])),
+        "sourceId": match["source"]["uniqueIdentifier"],
+        "sourceEventId": source_event_id,
+        "entities": entities,
+    }
+
+
+def _refresh_match(
+    match: dict[str, Any], entities: list[dict[str, Any]]
+) -> dict[str, Any]:
+    refreshed = _find_triggers_in_definition(
+        match["activator"], entities, match["parts"], match["source_context"]
+    )
+    for candidate in refreshed:
+        if candidate["rule"]["uniqueIdentifier"] == match["rule"]["uniqueIdentifier"]:
+            return candidate
+    return match
+
+
+def _parse_entities_json(raw: str, operation: str) -> list[dict[str, Any]]:
+    try:
+        entities = json.loads(raw, parse_constant=_reject_non_json_constant)
+    except json.JSONDecodeError as ex:
+        raise FabricCLIError(
+            ErrorMessages.Common.invalid_json_format(),
+            fab_constant.ERROR_INVALID_JSON,
+        ) from ex
+    except ValueError as ex:
+        raise FabricCLIError(
+            ErrorMessages.Common.invalid_json_format(),
+            fab_constant.ERROR_INVALID_JSON,
+        ) from ex
+    if not isinstance(entities, list):
+        raise _invalid_input(f"Trigger {operation} input must be a JSON array.")
+    _validate_entity_ids(entities)
+    return entities
+
+
+def _reject_non_json_constant(value: str) -> None:
+    raise ValueError(f"Invalid JSON constant: {value}")
+
+
+def _validate_entity_ids(entities: list[dict[str, Any]]) -> set[str]:
+    identifiers: set[str] = set()
+    for index, entity in enumerate(entities):
+        if not isinstance(entity, dict):
+            raise _invalid_input(
+                f"Trigger entity at index {index} must be a JSON object."
+            )
+        unique_id = entity.get("uniqueIdentifier")
+        if not isinstance(unique_id, str) or not unique_id.strip():
+            raise _invalid_input(
+                f"Trigger entity at index {index} must have a non-empty uniqueIdentifier."
+            )
+        if unique_id in identifiers:
+            raise _invalid_input(f"Duplicate trigger entity ID '{unique_id}'.")
+        identifiers.add(unique_id)
+    return identifiers
+
+
+def _validate_event_types(event_types: list[str] | None) -> list[str]:
+    if not event_types:
+        raise _invalid_input(
+            "At least one --event-type is required when creating a Real-Time Hub workspace trigger."
+        )
+    if any(not isinstance(value, str) or not value.strip() for value in event_types):
+        raise _invalid_input("--event-type values must be non-empty strings.")
+    if len(set(event_types)) != len(event_types):
+        raise _invalid_input("--event-type values must be unique.")
+    return event_types
+
+
+def _has_kql_source_options(args: Namespace) -> bool:
+    return any(
+        getattr(args, name, None) is not None
+        for name in (
+            "query",
+            "interval",
+            "time_field",
+            "ingestion_delay",
+            "query_parameters_json",
+        )
+    ) or bool(getattr(args, "snapshot", False))
+
+
+def _has_kql_only_source_options(args: Namespace) -> bool:
+    return any(
+        getattr(args, name, None) is not None
+        for name in ("query", "time_field", "query_parameters_json")
+    ) or bool(getattr(args, "snapshot", False))
+
+
+def _has_powerbi_source_options(args: Namespace) -> bool:
+    return any(
+        getattr(args, name, None) is not None
+        for name in (
+            "powerbi_query_json",
+            "metric_definition_json",
+            "dataset_id",
+            "page_id",
+            "visual_id",
+            "measure_name",
+            "dimension_value",
+            "time_axis_filter_template",
+        )
+    )
+
+
+def _validate_kql_source_settings(args: Namespace) -> dict[str, Any]:
+    query = getattr(args, "query", None)
+    if not isinstance(query, str) or not query.strip():
+        raise _invalid_input(
+            "A non-empty --query is required for a KQL Database source."
+        )
+    interval = getattr(args, "interval", None)
+    if (
+        isinstance(interval, bool)
+        or not isinstance(interval, int)
+        or not 60 <= interval <= 86400
+    ):
+        raise _invalid_input(
+            "--interval must be an integer from 60 through 86400 seconds."
+        )
+    time_field = getattr(args, "time_field", None)
+    if time_field is not None and (
+        not isinstance(time_field, str) or not time_field.strip()
+    ):
+        raise _invalid_input("--time-field must be a non-empty column name.")
+    ingestion_delay = getattr(args, "ingestion_delay", None)
+    if ingestion_delay is not None and (
+        isinstance(ingestion_delay, bool)
+        or not isinstance(ingestion_delay, int)
+        or ingestion_delay < 0
+    ):
+        raise _invalid_input("--ingestion-delay must be a non-negative integer.")
+    if ingestion_delay is not None and time_field is None:
+        raise _invalid_input("--ingestion-delay requires --time-field.")
+    query_parameters = _parse_kql_query_parameters(
+        getattr(args, "query_parameters_json", None)
+    )
+    if getattr(args, "snapshot", False):
+        if time_field is not None or ingestion_delay is not None:
+            raise _invalid_input(
+                "--snapshot cannot be combined with --time-field or --ingestion-delay."
+            )
+        if query_parameters:
+            raise _invalid_input(
+                "--snapshot cannot be combined with non-empty --query-parameters."
+            )
+    elif time_field is None:
+        raise _invalid_input(
+            "Specify --time-field for event-time ingestion or --snapshot for snapshot mode."
+        )
+    _validate_kql_time_axis(query_parameters, time_field)
+    return {
+        "query": query,
+        "interval": interval,
+        "query_parameters": query_parameters,
+        "time_field": time_field,
+        "ingestion_delay": ingestion_delay,
+    }
+
+
+def _validate_powerbi_source_settings(args: Namespace, report: Item) -> dict[str, Any]:
+    if not report.id or not report.workspace.id:
+        raise _invalid_input(
+            "The Power BI Report path must resolve to a report and workspace ID."
+        )
+    query = _parse_json_object(
+        getattr(args, "powerbi_query_json", None), "--powerbi-query"
+    )
+    metric_definition = _parse_json_object(
+        getattr(args, "metric_definition_json", None), "--metric-definition"
+    )
+    dataset_id = getattr(args, "dataset_id", None)
+    if not isinstance(dataset_id, str) or not dataset_id.strip():
+        raise _invalid_input("--dataset-id is required for a Power BI Report source.")
+    try:
+        normalized_dataset_id = str(uuid.UUID(dataset_id))
+    except ValueError as ex:
+        raise _invalid_input("--dataset-id must be a GUID.") from ex
+    page_id = getattr(args, "page_id", None)
+    visual_id = getattr(args, "visual_id", None)
+    measure_name = getattr(args, "measure_name", None)
+    for option, value in (
+        ("--page-id", page_id),
+        ("--visual-id", visual_id),
+        ("--measure-name", measure_name),
+    ):
+        if not isinstance(value, str) or not value.strip():
+            raise _invalid_input(f"{option} is required for a Power BI Report source.")
+
+    interval = getattr(args, "interval", None)
+    if (
+        isinstance(interval, bool)
+        or not isinstance(interval, int)
+        or not 60 <= interval <= 86400
+    ):
+        raise _invalid_input(
+            "--interval must be an integer from 60 through 86400 seconds."
+        )
+    provider = query.get("provider")
+    metric = provider.get("metric") if isinstance(provider, dict) else None
+    if (
+        not isinstance(provider, dict)
+        or provider.get("datasetId") != normalized_dataset_id
+        or not isinstance(metric, dict)
+        or metric != metric_definition
+    ):
+        raise _invalid_input(
+            "--powerbi-query provider.datasetId and provider.metric must match --dataset-id and --metric-definition."
+        )
+    if not any(
+        isinstance(query.get(projection), list) and query[projection]
+        for projection in ("metrics", "groupBy")
+    ):
+        raise _invalid_input(
+            "--powerbi-query must include a non-empty metrics or groupBy projection."
+        )
+    if "top" in query:
+        raise _invalid_input(
+            "--powerbi-query cannot include top in a persisted source query."
+        )
+    metric_definition_body = metric_definition.get("definition")
+    if (
+        metric_definition.get("type") != "DatasetMetric"
+        or not isinstance(metric_definition.get("name"), str)
+        or not metric_definition["name"].strip()
+        or not isinstance(metric_definition_body, dict)
+        or metric_definition_body.get("datasetId") != normalized_dataset_id
+        or not isinstance(metric_definition_body.get("aggregation"), dict)
+    ):
+        raise _invalid_input(
+            "--metric-definition must be a DatasetMetric for --dataset-id."
+        )
+
+    dimension_value = getattr(args, "dimension_value", None)
+    if dimension_value is not None:
+        if not isinstance(dimension_value, str) or not dimension_value:
+            raise _invalid_input("--dimension-value must be a non-empty string.")
+        if not _contains_filter_value(query.get("filters"), dimension_value, "in"):
+            raise _invalid_input(
+                "--dimension-value must appear in a Power BI query filter."
+            )
+        if not _contains_filter_value(
+            metric_definition_body.get("filter"), dimension_value, "Value"
+        ):
+            raise _invalid_input(
+                "--dimension-value must appear in metricDefinition.definition.filter."
+            )
+
+    time_axis_filter_template = getattr(args, "time_axis_filter_template", None)
+    if time_axis_filter_template is not None and (
+        not isinstance(time_axis_filter_template, str)
+        or not time_axis_filter_template.strip()
+    ):
+        raise _invalid_input("--time-axis-filter-template must be a non-empty string.")
+    ingestion_delay = getattr(args, "ingestion_delay", None)
+    if ingestion_delay is not None and (
+        isinstance(ingestion_delay, bool)
+        or not isinstance(ingestion_delay, int)
+        or ingestion_delay < 0
+    ):
+        raise _invalid_input("--ingestion-delay must be a non-negative integer.")
+    if ingestion_delay is not None and time_axis_filter_template is None:
+        raise _invalid_input(
+            "--ingestion-delay requires --time-axis-filter-template for Power BI."
+        )
+    return {
+        "query": query,
+        "metric_definition": metric_definition,
+        "dataset_id": normalized_dataset_id,
+        "page_id": page_id,
+        "visual_id": visual_id,
+        "measure_name": measure_name,
+        "interval": interval,
+        "dimension_value": dimension_value,
+        "time_axis_filter_template": time_axis_filter_template,
+        "ingestion_delay": ingestion_delay,
+    }
+
+
+def _parse_json_object(raw: str | None, option: str) -> dict[str, Any]:
+    if raw is None:
+        raise _invalid_input(f"{option} is required.")
+    try:
+        value = json.loads(raw, parse_constant=_reject_non_json_constant)
+    except (json.JSONDecodeError, ValueError) as ex:
+        raise _invalid_input(f"{option} must be a valid JSON object.") from ex
+    if not isinstance(value, dict):
+        raise _invalid_input(f"{option} must be a JSON object.")
+    return value
+
+
+def _contains_filter_value(value: Any, target: str, expected_key: str) -> bool:
+    if isinstance(value, dict):
+        for key, child in value.items():
+            if key == expected_key:
+                if expected_key == "Value":
+                    if isinstance(child, str) and child in {target, f"'{target}'"}:
+                        return True
+                elif _contains_scalar(child, target):
+                    return True
+            if _contains_filter_value(child, target, expected_key):
+                return True
+    elif isinstance(value, list):
+        return any(
+            _contains_filter_value(child, target, expected_key) for child in value
+        )
+    return False
+
+
+def _contains_scalar(value: Any, target: str) -> bool:
+    if value == target:
+        return True
+    if isinstance(value, dict):
+        return any(_contains_scalar(child, target) for child in value.values())
+    if isinstance(value, list):
+        return any(_contains_scalar(child, target) for child in value)
+    return False
+
+
+def _parse_kql_query_parameters(value: str | None) -> list[dict[str, Any]]:
+    if value is None:
+        return []
+    try:
+        parameters = json.loads(value)
+    except json.JSONDecodeError as ex:
+        raise _invalid_input("--query-parameters must be a valid JSON array.") from ex
+    if not isinstance(parameters, list):
+        raise _invalid_input("--query-parameters must be a JSON array.")
+    seen_names: set[str] = set()
+    for index, parameter in enumerate(parameters):
+        if not isinstance(parameter, dict):
+            raise _invalid_input(
+                f"--query-parameters entry {index} must be a JSON object."
+            )
+        name = parameter.get("name")
+        kind = parameter.get("type")
+        parameter_value = parameter.get("value")
+        if (
+            not isinstance(name, str)
+            or not name.strip()
+            or not isinstance(kind, str)
+            or kind not in {"DURATION_START", "DURATION_END", "HARDCODED"}
+            or not isinstance(parameter_value, str)
+        ):
+            raise _invalid_input(
+                f"--query-parameters entry {index} requires a name, supported type, and string value."
+            )
+        if name in seen_names:
+            raise _invalid_input(
+                f"--query-parameters contains duplicate name '{name}'."
+            )
+        seen_names.add(name)
+    return parameters
+
+
+def _validate_kql_time_axis(
+    query_parameters: list[dict[str, Any]], time_field: str | None
+) -> None:
+    time_parameter_types = [
+        parameter["type"]
+        for parameter in query_parameters
+        if parameter["type"] in {"DURATION_START", "DURATION_END"}
+    ]
+    if time_field is not None:
+        if (
+            time_parameter_types.count("DURATION_START") != 1
+            or time_parameter_types.count("DURATION_END") != 1
+        ):
+            raise _invalid_input(
+                "A KQL event-time source requires exactly one DURATION_START and one DURATION_END query parameter."
+            )
+    elif time_parameter_types:
+        raise _invalid_input(
+            "DURATION_START and DURATION_END query parameters require --time-field."
+        )
+
+
+def _require_source_event_placeholder(entities: list[dict[str, Any]]) -> None:
+    rules = [entity for entity in entities if _is_rule_entity(entity)]
+    if len(rules) != 1 or not _has_reference(
+        rules[0], "EventReference", _SOURCE_EVENT_PLACEHOLDER
+    ):
+        raise _invalid_input(
+            "The trigger Rule must reference the reserved '$sourceEvent' entityId through an EventReference."
+        )
+
+
+def _replace_event_placeholder(entities: list[dict[str, Any]], event_id: str) -> None:
+    for entity in entities:
+        _rewrite_reference(
+            entity, "EventReference", _SOURCE_EVENT_PLACEHOLDER, event_id
+        )
+
+
+def _rewrite_reference(
+    entity: dict[str, Any], reference_kind: str, old_id: str, new_id: str
+) -> None:
+    definition = _entity_definition(entity)
+    instance = definition.get("instance")
+    if not isinstance(instance, dict):
+        return
+    for row in _walk_dicts(instance):
+        if row.get("kind") != reference_kind:
+            continue
+        for argument in _walk_dicts(row.get("arguments")):
+            if argument.get("name") == "entityId" and argument.get("value") == old_id:
+                argument["value"] = new_id
+
+
+def _has_reference(entity: dict[str, Any], reference_kind: str, entity_id: str) -> bool:
+    definition = _entity_definition(entity)
+    instance = definition.get("instance")
+    return any(
+        row.get("kind") == reference_kind
+        and any(
+            argument.get("name") == "entityId" and argument.get("value") == entity_id
+            for argument in _walk_dicts(row.get("arguments"))
+        )
+        for row in _walk_dicts(instance)
+    )
+
+
+def _walk_dicts(value: Any):
+    if isinstance(value, dict):
+        yield value
+        for child in value.values():
+            yield from _walk_dicts(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from _walk_dicts(child)
+
+
+def _contains_value(value: Any, target: str) -> bool:
+    if isinstance(value, dict):
+        return any(_contains_value(child, target) for child in value.values())
+    if isinstance(value, list):
+        return any(_contains_value(child, target) for child in value)
+    return value == target
+
+
+def _new_identifiers(occupied: set[str], count: int) -> list[str]:
+    result: list[str] = []
+    while len(result) < count:
+        identifier = str(uuid.uuid4())
+        if identifier not in occupied and identifier not in result:
+            result.append(identifier)
+    return result
+
+
+def _is_rule_entity(entity: dict[str, Any]) -> bool:
+    return (
+        entity.get("type") == "timeSeriesView-v1"
+        and _entity_definition(entity).get("type") == "Rule"
+    )
+
+
+def _is_source_event_entity(entity: dict[str, Any]) -> bool:
+    definition = _entity_definition(entity)
+    instance = definition.get("instance")
+    return (
+        entity.get("type") == "timeSeriesView-v1"
+        and definition.get("type") == "Event"
+        and isinstance(instance, dict)
+        and instance.get("templateId") == _SOURCE_EVENT_TEMPLATE
+    )
+
+
+def _entity_payload(entity: dict[str, Any]) -> dict[str, Any]:
+    payload = entity.get("payload")
+    return payload if isinstance(payload, dict) else {}
+
+
+def _entity_definition(entity: dict[str, Any]) -> dict[str, Any]:
+    definition = _entity_payload(entity).get("definition")
+    return definition if isinstance(definition, dict) else {}
+
+
+def _container_id(entity: dict[str, Any]) -> str | None:
+    parent = _entity_payload(entity).get("parentContainer")
+    if isinstance(parent, dict):
+        target_id = parent.get("targetUniqueIdentifier")
+        return target_id if isinstance(target_id, str) else None
+    return None
+
+
+def _response_object(text: str, description: str) -> dict[str, Any]:
+    try:
+        value = json.loads(text)
+    except (TypeError, json.JSONDecodeError) as ex:
+        raise FabricCLIError(
+            f"{description} returned invalid JSON.",
+            fab_constant.ERROR_INVALID_DEFINITION_PAYLOAD,
+        ) from ex
+    if not isinstance(value, dict):
+        raise FabricCLIError(
+            f"{description} returned an invalid response object.",
+            fab_constant.ERROR_INVALID_DEFINITION_PAYLOAD,
+        )
+    return value
+
+
+def _response_value(text: str, description: str) -> list[dict[str, Any]]:
+    value = _response_object(text, description).get("value")
+    if not isinstance(value, list) or any(not isinstance(item, dict) for item in value):
+        raise FabricCLIError(
+            f"{description} returned an invalid value array.",
+            fab_constant.ERROR_INVALID_DEFINITION_PAYLOAD,
+        )
+    return value
+
+
+def _invalid_input(message: str) -> FabricCLIError:
+    return FabricCLIError(message, fab_constant.ERROR_INVALID_INPUT)
+
+
+def _not_found(message: str) -> FabricCLIError:
+    return FabricCLIError(message, fab_constant.ERROR_NOT_FOUND)

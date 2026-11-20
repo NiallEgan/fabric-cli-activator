@@ -46,6 +46,7 @@ Manage individual items and their properties:
 - [**Item Management**](./item_examples.md) - Create, update, and manage Fabric items
 - [**Label Management**](./label_examples.md) - Organize items with labels and tags
 - [**Job Management**](./job_examples.md) - Schedule, execute, monitor and manage background jobs
+- [**Activator Trigger Management**](./trigger_examples.md) - Create and manage Activator trigger rules
 
 ## Data & Storage
 

@@ -102,6 +102,7 @@ nav:
               - start: commands/fs/start.md
               - stop: commands/fs/stop.md
               - table: commands/tables/index.md
+              - trigger: commands/trigger.md
               - unassign: commands/fs/unassign.md
       - Usage Examples:
               - examples/index.md
@@ -130,6 +131,7 @@ nav:
                       - Item Examples: examples/item_examples.md
                       - Job Examples: examples/job_examples.md
                       - Label Examples: examples/label_examples.md
+                      - Activator Trigger Examples: examples/trigger_examples.md
               - Data & Storage:
                       - OneLake Examples: examples/onelake_examples.md
                       - Shortcut Examples: examples/shortcut_examples.md

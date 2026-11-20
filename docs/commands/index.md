@@ -95,6 +95,9 @@ Manage CLI configuration settings and preferences.
 #### [API Operations (api)](api/index.md)
 Make authenticated API requests directly to Fabric services.
 
+#### [Activator Triggers (trigger)](trigger.md)
+Create and manage Activator trigger rules using source paths and inline entity JSON.
+
 ## Global Parameters
 
 The following parameters are available for all commands:

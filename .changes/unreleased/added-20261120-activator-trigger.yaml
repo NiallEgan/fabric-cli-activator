@@ -1,0 +1,4 @@
+kind: added
+body: Add source-centric fab trigger commands for Activator rules, including KQL Database, caller-configured Power BI, and Eventstream sources.
+custom:
+  Author: niallegan_microsoft

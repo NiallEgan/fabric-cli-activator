@@ -23,6 +23,7 @@ from fabric_cli.parsers import fab_global_params
 from fabric_cli.parsers import fab_jobs_parser as jobs_parser
 from fabric_cli.parsers import fab_labels_parser as labels_parser
 from fabric_cli.parsers import fab_tables_parser as tables_parser
+from fabric_cli.parsers import fab_trigger_parser as trigger_parser
 from fabric_cli.utils import fab_error_parser as utils_error_parser
 from fabric_cli.utils import fab_ui
 from fabric_cli.utils.fab_commands import COMMANDS
@@ -247,6 +248,7 @@ def create_parser_and_subparsers():
     tables_parser.register_parser(subparsers)  # tables
     acls_parser.register_parser(subparsers)  # acls
     labels_parser.register_parser(subparsers)  # labels
+    trigger_parser.register_parser(subparsers)  # trigger
 
     api_parser.register_parser(subparsers)  # api
     auth_parser.register_parser(subparsers)  # auth
