@@ -63,9 +63,7 @@ def export_bulk_items(workspace: Workspace, args: Namespace) -> None:
             if isinstance(item, Item) and item.name in selected_items
         ]
 
-        if args.force or fab_ui.prompt_confirm(
-            "Item definition is exported without its sensitivity label. Are you sure?"
-        ):
+        if args.force or fab_ui.confirm_unlabeled_definition("exported"):
             successful_exports = 0
 
             for item in filtered_items:
@@ -92,9 +90,7 @@ def export_single_item(
     item_def = {}
     args = deepcopy(args)
 
-    if args.force or fab_ui.prompt_confirm(
-        "Item definition is exported without its sensitivity label. Are you sure?"
-    ):
+    if args.force or fab_ui.confirm_unlabeled_definition("exported"):
         workspace_id = item.workspace.id
         item_id = item.id
         item_type = item.item_type

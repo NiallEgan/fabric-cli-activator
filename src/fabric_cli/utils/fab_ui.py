@@ -47,6 +47,25 @@ def prompt_confirm(text: str = "Are you sure?") -> Any:
     return fab_lazy_load.questionary().confirm(text, style=get_common_style()).ask()
 
 
+def confirm_unlabeled_definition(action: str) -> bool:
+    """Confirm an item definition operation without its sensitivity label."""
+    message = ErrorMessages.Common.definition_confirmation_unavailable(action)
+    if not sys.stdin or not sys.stdin.isatty():
+        raise FabricCLIError(message, fab_constant.ERROR_INVALID_OPERATION)
+
+    question = (
+        f"Item definition is {action} without its sensitivity label. Are you sure?"
+    )
+    if sys.platform == "win32":
+        from prompt_toolkit.output.win32 import NoConsoleScreenBufferError
+
+        try:
+            return bool(prompt_confirm(question))
+        except NoConsoleScreenBufferError as exc:
+            raise FabricCLIError(message, fab_constant.ERROR_INVALID_OPERATION) from exc
+    return bool(prompt_confirm(question))
+
+
 def prompt_select_items(question: str, choices: Sequence) -> Any:
     selected_items = (
         fab_lazy_load.questionary()

@@ -653,6 +653,17 @@ def test_activator_definition_reads_and_writes_use_reflex_endpoint(monkeypatch):
     assert write_calls[0][2] is True
 
 
+def test_trigger_create_help_explains_kql_schema_discovery(capsys):
+    parser, _ = create_parser_and_subparsers()
+    with pytest.raises(SystemExit) as exc:
+        parser.parse_args(["trigger", "create", "--help"])
+    assert exc.value.code == 0
+    help_text = capsys.readouterr().out
+    assert "DatabaseSchema.kql" in help_text
+    assert "definition.parts" in help_text
+    assert "sensitivity label" in help_text
+
+
 def test_trigger_parser_exposes_seven_verbs_and_inline_inputs():
     parser, _ = create_parser_and_subparsers()
     create_args = parser.parse_args(

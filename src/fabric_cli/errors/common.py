@@ -96,6 +96,13 @@ class CommonErrors:
         return f"The operation was cancelled: {error}"
 
     @staticmethod
+    def definition_confirmation_unavailable(action: str) -> str:
+        return (
+            f"Cannot confirm: the item definition is {action} without its "
+            "sensitivity label. Use --force to proceed without the label."
+        )
+
+    @staticmethod
     def invalid_headers_format() -> str:
         return "The headers format is invalid"
 

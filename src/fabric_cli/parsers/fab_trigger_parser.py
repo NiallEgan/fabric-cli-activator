@@ -27,7 +27,13 @@ def register_parser(subparsers: _SubParsersAction) -> None:
     trigger_subparsers = parser.add_subparsers(dest="trigger_command")
 
     create_parser = trigger_subparsers.add_parser(
-        "create", help="Create one trigger for a supported source."
+        "create",
+        help="Create one trigger for a supported source.",
+        epilog=(
+            "For a KQL Database, inspect DatabaseSchema.kql with "
+            "fab get <database-path> --json -f -q definition.parts. "
+            "The definition is retrieved without its sensitivity label."
+        ),
     )
     create_parser.add_argument("path", help="Workspace or source artifact path.")
     create_parser.add_argument(

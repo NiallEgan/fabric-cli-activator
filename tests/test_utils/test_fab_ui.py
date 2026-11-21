@@ -47,6 +47,40 @@ def test_get_common_style():
     assert style is not None
 
 
+@pytest.mark.parametrize("action", ["retrieved", "exported"])
+def test_unlabeled_definition_confirmation_requires_interactive_input(
+    monkeypatch, action
+):
+    monkeypatch.setattr(ui.sys.stdin, "isatty", lambda: False)
+    with pytest.raises(FabricCLIError, match="Use --force") as exc:
+        ui.confirm_unlabeled_definition(action)
+    assert exc.value.status_code == fab_constant.ERROR_INVALID_OPERATION
+    assert f"definition is {action} without its sensitivity label" in str(exc.value)
+
+
+@pytest.mark.skipif(platform.system() != "Windows", reason="Windows console error")
+def test_unlabeled_definition_confirmation_handles_missing_windows_console(monkeypatch):
+    from prompt_toolkit.output.win32 import NoConsoleScreenBufferError
+
+    monkeypatch.setattr(ui.sys.stdin, "isatty", lambda: True)
+
+    def no_console(_):
+        raise NoConsoleScreenBufferError()
+
+    monkeypatch.setattr(ui, "prompt_confirm", no_console)
+    with pytest.raises(FabricCLIError, match="Use --force"):
+        ui.confirm_unlabeled_definition("retrieved")
+
+
+@pytest.mark.parametrize("confirmed", [True, False])
+def test_unlabeled_definition_confirmation_preserves_interactive_answer(
+    monkeypatch, confirmed
+):
+    monkeypatch.setattr(ui.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(ui, "prompt_confirm", lambda _: confirmed)
+    assert ui.confirm_unlabeled_definition("retrieved") is confirmed
+
+
 @pytest.mark.skipif(
     platform.system() == "Windows",
     reason="Failed to run on windows with vscode - no real console",

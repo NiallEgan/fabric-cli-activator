@@ -128,6 +128,19 @@ Use the KQL Database item path, not its containing Eventhouse path, so the
 source is bound to an exact database. The query interval must be between 60 and
 86,400 seconds.
 
+To inspect the database's saved schema script, retrieve its definition:
+
+```powershell
+fab get Operations.Workspace/Telemetry.KQLDatabase --json -f -q definition.parts
+```
+
+Look for `DatabaseSchema.kql` in the returned parts. The script is the saved
+item definition, which may not reflect subsequent database changes.
+The `-f` flag explicitly accepts retrieval without the sensitivity label and
+avoids the confirmation prompt in noninteractive environments. `fab table
+schema` reads OneLake Delta tables and requires OneLake availability; it does
+not inspect the native KQL schema.
+
 ```powershell
 fab trigger create Operations.Workspace/Telemetry.KQLDatabase $entities `
   --query 'Telemetry | project Timestamp, Value' `

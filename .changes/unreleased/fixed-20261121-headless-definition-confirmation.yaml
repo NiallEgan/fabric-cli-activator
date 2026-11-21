@@ -1,0 +1,4 @@
+kind: fixed
+body: Explain how to confirm unlabeled item definition retrieval or export when a console is unavailable, and surface KQL schema discovery in trigger help.
+custom:
+  Author: niallegan_microsoft

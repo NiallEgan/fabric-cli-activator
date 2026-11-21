@@ -111,6 +111,4 @@ def _validate_sensitivity_label_warning(args: Namespace, item: Item) -> bool:
         fab_item_util.item_sensitivity_label_warnings(args, "retrieved")
         return True
     else:
-        return fab_ui.prompt_confirm(
-            "Item definition is retrieved without its sensitivity label. Are you sure?"
-        )
+        return fab_ui.confirm_unlabeled_definition("retrieved")

@@ -4,13 +4,16 @@
 import argparse
 import json
 import time
+from types import SimpleNamespace
 
 import pytest
 
 import fabric_cli.commands.fs.fab_fs_get as fab_get
 import fabric_cli.commands.fs.fab_fs_ln as fab_ln
+from fabric_cli.commands.fs.export import fab_fs_export_item
 from fabric_cli.core import fab_constant
 from fabric_cli.core import fab_handle_context as handle_context
+from fabric_cli.core.fab_exceptions import FabricCLIError
 from fabric_cli.core.fab_types import (
     ItemType,
     VirtualItemContainerType,
@@ -27,6 +30,42 @@ from tests.test_commands.conftest import (
     get_item_warning_behavior_success_params,
     get_virtual_workspace_success_params,
 )
+
+
+@pytest.mark.parametrize("operation", ["get", "export"])
+def test_definition_access_headless_requires_explicit_force(monkeypatch, operation):
+    from fabric_cli.utils import fab_ui
+
+    monkeypatch.setattr(fab_ui.sys.stdin, "isatty", lambda: False)
+    item = SimpleNamespace(
+        check_command_support=lambda _: True,
+        workspace=SimpleNamespace(id="workspace"),
+        id="item",
+        item_type=ItemType.NOTEBOOK,
+        path="/Workspace/Notebook",
+    )
+    args = argparse.Namespace(query=None, force=False)
+    with pytest.raises(FabricCLIError, match="Use --force"):
+        if operation == "get":
+            fab_get._validate_sensitivity_label_warning(args, item)
+        else:
+            fab_fs_export_item.export_single_item(item, args, do_export=False)
+
+    args.force = True
+    if operation == "get":
+        monkeypatch.setattr(
+            fab_get.fab_item_util, "item_sensitivity_label_warnings", lambda *_: None
+        )
+        assert fab_get._validate_sensitivity_label_warning(args, item)
+    else:
+        monkeypatch.setattr(
+            fab_fs_export_item.item_api,
+            "get_item_withdefinition",
+            lambda *_: {"definition": {"parts": []}},
+        )
+        assert fab_fs_export_item.export_single_item(
+            item, args, do_export=False, decode=False
+        ) == {"definition": {"parts": []}}
 
 
 class TestGet:
