@@ -1,0 +1,4 @@
+kind: changed
+body: Show resolved trigger references and concise write results, and reject ambiguous backslashes in trigger, get, and list Fabric paths.
+custom:
+  Author: niallegan_microsoft

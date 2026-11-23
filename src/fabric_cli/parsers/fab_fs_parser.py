@@ -5,6 +5,7 @@ import os
 from argparse import Namespace, _SubParsersAction
 
 from fabric_cli.core import fab_constant
+from fabric_cli.parsers.fab_global_params import fabric_path
 from fabric_cli.utils import fab_error_parser as utils_error_parser
 from fabric_cli.utils.fab_lazy_load import lazy_command
 
@@ -32,7 +33,7 @@ def register_ls_parser(subparsers: _SubParsersAction) -> None:
         fab_learnmore=["_"],
     )
     ls_parser.add_argument(
-        "path", nargs="*", type=str, default=None, help="Directory path"
+        "path", nargs="*", type=fabric_path, default=None, help="Directory path"
     )
     ls_parser.add_argument(
         "-l",
@@ -405,7 +406,7 @@ def register_get_parser(subparsers: _SubParsersAction) -> None:
         fab_examples=get_examples,
         fab_learnmore=get_learnmore,
     )
-    get_parser.add_argument("path", nargs="+", type=str, help="Directory path")
+    get_parser.add_argument("path", nargs="+", type=fabric_path, help="Directory path")
     get_parser.add_argument(
         "-q",
         "--query",

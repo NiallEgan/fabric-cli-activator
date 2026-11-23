@@ -3,6 +3,7 @@
 
 from argparse import Namespace, _SubParsersAction
 
+from fabric_cli.parsers.fab_global_params import fabric_path
 from fabric_cli.utils.fab_lazy_load import lazy_command
 from fabric_cli.utils.fab_util import get_os_specific_command
 
@@ -30,17 +31,18 @@ def register_parser(subparsers: _SubParsersAction) -> None:
         "create",
         help="Create one trigger for a supported source.",
         epilog=(
-            "For a KQL Database, inspect DatabaseSchema.kql with "
-            "fab get <database-path> --json -f -q definition.parts. "
-            "The definition is retrieved without its sensitivity label."
+            "Check the source table's columns before writing a KQL query. "
+            "A successful create persists the trigger and reports its source and state."
         ),
     )
-    create_parser.add_argument("path", help="Workspace or source artifact path.")
+    create_parser.add_argument(
+        "path", type=fabric_path, help="Workspace or source artifact path."
+    )
     create_parser.add_argument(
         "entities_json", help="Inline JSON array of rule, view, and action entities."
     )
     create_parser.add_argument(
-        "--activator", help="Activator item path to reuse or create."
+        "--activator", type=fabric_path, help="Activator item path to reuse or create."
     )
     create_parser.add_argument(
         "--event-type",
@@ -111,13 +113,18 @@ def register_parser(subparsers: _SubParsersAction) -> None:
 
 
 def _add_source_search_arguments(parser) -> None:
-    parser.add_argument("path", help="Workspace or source artifact path.")
     parser.add_argument(
-        "--activator", help="Select or create an Activator item by path."
+        "path", type=fabric_path, help="Workspace or source artifact path."
+    )
+    parser.add_argument(
+        "--activator",
+        type=fabric_path,
+        help="Select or create an Activator item by path.",
     )
     parser.add_argument(
         "--search-workspace",
         action="append",
+        type=fabric_path,
         default=[],
         help="Additional workspace to search; repeat to search multiple workspaces.",
     )

@@ -12,7 +12,7 @@ from typing import Any
 
 from fabric_cli.client import fab_api_item as item_api
 from fabric_cli.client import fab_api_workspace as workspace_api
-from fabric_cli.core import fab_constant, fab_handle_context
+from fabric_cli.core import fab_constant, fab_handle_context, fab_state_config
 from fabric_cli.core.fab_auth import FabAuth
 from fabric_cli.core.fab_decorators import handle_exceptions, set_command_context
 from fabric_cli.core.fab_exceptions import FabricCLIError
@@ -283,10 +283,22 @@ def create_command(args: Namespace) -> None:
     all_entities = existing_entities + new_entities
     encode_instances(all_entities)
 
+    created_rule = next(entity for entity in new_entities if _is_rule_entity(entity))
+    created_matches = [
+        match
+        for match in _find_triggers_in_definition(target, all_entities, parts, source)
+        if match["rule"]["uniqueIdentifier"] == created_rule["uniqueIdentifier"]
+    ]
+    if len(created_matches) != 1:
+        raise _invalid_input(
+            "The trigger definition does not contain exactly one rule connected to the source."
+        )
     if is_new and not (
         isinstance(source, Item) and source.item_type == ItemType.EVENTSTREAM
     ):
         target = _create_activator_item(args, target)
+        created_matches[0]["activator"] = target
+    details = _trigger_details(created_matches[0])
     try:
         _write_entities(args, target, parts, all_entities)
     except FabricCLIError as ex:
@@ -305,25 +317,7 @@ def create_command(args: Namespace) -> None:
             ) from ex
         raise
 
-    created_rule = next(entity for entity in new_entities if _is_rule_entity(entity))
-    if source_event_id is None:
-        source_event_id = next(
-            entity["uniqueIdentifier"]
-            for entity in new_entities
-            if _is_source_event_entity(entity)
-        )
-    fab_ui.print_output_format(
-        args,
-        message=f"Trigger '{rule_name}' created in '{target.path}'",
-        data={
-            "id": created_rule["uniqueIdentifier"],
-            "name": rule_name,
-            "state": "Stopped" if args.stopped else "Running",
-            "activator": {"id": target.id, "path": target.path},
-            "sourceEventId": source_event_id,
-        },
-        show_headers=True,
-    )
+    _print_write_result(args, "Created", source, details)
 
 
 @handle_exceptions()
@@ -338,7 +332,8 @@ def list_command(args: Namespace) -> None:
 @handle_exceptions()
 @set_command_context()
 def get_command(args: Namespace) -> None:
-    match = _resolve_one(args, _resolve_source(args.path))
+    source = _resolve_source(args.path)
+    match = _resolve_one(args, source)
     fab_ui.print_output_format(args, data=_trigger_details(match), show_headers=True)
 
 
@@ -361,7 +356,8 @@ def update_command(args: Namespace) -> None:
         if not patch:
             raise _invalid_input("Trigger update entity patches cannot be empty.")
 
-    match = _resolve_one(args, _resolve_source(args.path))
+    source = _resolve_source(args.path)
+    match = _resolve_one(args, source)
     entities = match["entities"]
     updated = (
         apply_entity_updates(entities, patch)
@@ -386,14 +382,10 @@ def update_command(args: Namespace) -> None:
                 "KQL source options can only update a KQL Database trigger."
             )
         updated = _update_kql_source_settings(updated, match, args)
-    _validate_updated_trigger(updated, original_rule_id, match)
+    updated_match = _validate_updated_trigger(updated, original_rule_id, match)
+    details = _trigger_details(updated_match)
     _write_entities(args, match["activator"], match["parts"], updated)
-    fab_ui.print_output_format(
-        args,
-        message=f"Trigger '{match['rule_name']}' updated",
-        data=_trigger_summary(_refresh_match(match, updated)),
-        show_headers=True,
-    )
+    _print_write_result(args, "Updated", source, details)
 
 
 @handle_exceptions()
@@ -800,7 +792,13 @@ def _write_entities(
     args.ws_id = item.workspace.id
     args.id = item.id
     args.item_uri = format_mapping[ItemType.REFLEX]
-    item_api.update_item_definition(args, request_payload, item_uri=True)
+    args.wait = True
+    response = item_api.update_item_definition(args, request_payload, item_uri=True)
+    if response.status_code not in (200, 204):
+        raise FabricCLIError(
+            "The definition update was accepted but completion could not be confirmed.",
+            fab_constant.ERROR_OPERATION_FAILED,
+        )
 
 
 def _validate_eventstream_stream_option(args: Namespace) -> str | None:
@@ -1710,7 +1708,7 @@ def _validate_kql_source_payload(payload: dict[str, Any]) -> None:
 
 def _validate_updated_trigger(
     entities: list[dict[str, Any]], rule_id: str, original_match: dict[str, Any]
-) -> None:
+) -> dict[str, Any]:
     matches = _find_triggers_in_definition(
         original_match["activator"],
         entities,
@@ -1730,6 +1728,7 @@ def _validate_updated_trigger(
         raise _invalid_input(
             "The updated trigger must retain an object-form EventTrigger definition.instance."
         )
+    return matches[0]
 
 
 def _set_running_state(
@@ -1923,13 +1922,6 @@ def _trigger_summary(match: dict[str, Any]) -> dict[str, Any]:
 def _trigger_details(match: dict[str, Any]) -> dict[str, Any]:
     entities = copy.deepcopy(match["downstream"])
     source_event_id = match["source_event"]["uniqueIdentifier"]
-    for entity in entities:
-        _rewrite_reference(
-            entity,
-            "EventReference",
-            source_event_id,
-            _SOURCE_EVENT_PLACEHOLDER,
-        )
     return {
         **_trigger_summary(match),
         "sourceSettings": copy.deepcopy(_entity_payload(match["source"])),
@@ -1937,6 +1929,22 @@ def _trigger_details(match: dict[str, Any]) -> dict[str, Any]:
         "sourceEventId": source_event_id,
         "entities": entities,
     }
+
+
+def _print_write_result(
+    args: Namespace, verb: str, source: FabricElement, details: dict[str, Any]
+) -> None:
+    output_format = getattr(args, "output_format", None) or fab_state_config.get_config(
+        fab_constant.FAB_OUTPUT_FORMAT
+    )
+    fab_ui.print_output_format(
+        args,
+        message=(
+            f"{verb} trigger '{details['name']}' (ID {details['id']}) "
+            f"on '{source.path}' - {details['state'].lower()}."
+        ),
+        data=details if output_format == "json" else None,
+    )
 
 
 def _refresh_match(

@@ -140,6 +140,7 @@ def test_trigger_create_generates_source_and_source_event(monkeypatch):
     )
     args = Namespace(
         path="Operations.Workspace",
+        output_format="json",
         entities_json=entities_json,
         event_types=["Microsoft.Fabric.ItemCreateSucceeded"],
         event_group_type="Microsoft.Fabric.WorkspaceEvents",
@@ -176,6 +177,16 @@ def test_trigger_create_generates_source_and_source_event(monkeypatch):
     assert rule["uniqueIdentifier"] == _trigger_entities()[0]["uniqueIdentifier"]
     assert rule["payload"]["definition"]["settings"]["shouldRun"] is False
     assert output["data"]["sourceEventId"] == source_event["uniqueIdentifier"]
+    assert output["data"]["sourceId"] == source["uniqueIdentifier"]
+    assert fab_trigger._has_reference(
+        output["data"]["entities"][0],
+        "EventReference",
+        source_event["uniqueIdentifier"],
+    )
+    assert output["data"] == fab_trigger._trigger_details(
+        fab_trigger._find_triggers_in_definition(target, entities, [], workspace)[0]
+    )
+    assert "Created trigger" in output["message"]
 
 
 def test_kql_source_builds_database_binding_and_time_axis():
@@ -277,6 +288,7 @@ def test_trigger_create_for_kql_database_uses_database_workspace(monkeypatch):
     )
     args = Namespace(
         path="Operations.Workspace/Telemetry.KQLDatabase",
+        output_format="json",
         entities_json=json.dumps(_trigger_entities()),
         event_types=None,
         event_group_type="Microsoft.Fabric.WorkspaceEvents",
@@ -392,6 +404,7 @@ def test_trigger_create_for_report_uses_matching_powerbi_metric(monkeypatch):
     )
     args = Namespace(
         path="Operations.Workspace/Revenue.Report",
+        output_format="json",
         entities_json=json.dumps(_trigger_entities()),
         event_types=None,
         event_group_type="Microsoft.Fabric.WorkspaceEvents",
@@ -637,7 +650,8 @@ def test_activator_definition_reads_and_writes_use_reflex_endpoint(monkeypatch):
         "update_item_definition",
         lambda args, payload, item_uri=False: write_calls.append(
             (args, json.loads(payload), item_uri)
-        ),
+        )
+        or SimpleNamespace(status_code=200),
     )
 
     entities, parts = fab_trigger._load_entities(Namespace(), item)
@@ -646,6 +660,7 @@ def test_activator_definition_reads_and_writes_use_reflex_endpoint(monkeypatch):
     assert read_calls[0][0].item_uri == "reflexes"
     assert read_calls[0][1] is True
     assert write_calls[0][0].item_uri == "reflexes"
+    assert write_calls[0][0].wait is True
     assert write_calls[0][1]["definition"]["parts"][1] == {
         "path": "metadata.json",
         "payload": "preserve",
@@ -653,15 +668,58 @@ def test_activator_definition_reads_and_writes_use_reflex_endpoint(monkeypatch):
     assert write_calls[0][2] is True
 
 
-def test_trigger_create_help_explains_kql_schema_discovery(capsys):
+def test_trigger_write_rejects_unconfirmed_async_completion(monkeypatch):
+    workspace, entities, match = _generated_entities()
+    monkeypatch.setattr(
+        fab_trigger.item_api,
+        "update_item_definition",
+        lambda *args, **kwargs: SimpleNamespace(status_code=202),
+    )
+    with pytest.raises(FabricCLIError, match="completion could not be confirmed"):
+        fab_trigger._write_entities(
+            Namespace(wait=False), match["activator"], [], entities
+        )
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["get", r"Ops.Workspace\Plant.KQLDatabase"],
+        ["dir", r"Ops.Workspace\Plant.KQLDatabase"],
+        ["trigger", "list", r"Ops.Workspace\Plant.KQLDatabase"],
+        ["trigger", "create", r"Ops.Workspace\Plant.KQLDatabase", "[]"],
+        ["trigger", "list", "Ops.Workspace", "--activator", r"Ops.Workspace\A.Reflex"],
+        [
+            "trigger",
+            "list",
+            "Ops.Workspace",
+            "--search-workspace",
+            r"Ops\Other.Workspace",
+        ],
+    ],
+)
+def test_fabric_path_rejects_ambiguous_backslashes_during_parse(arguments, capsys):
+    parser, _ = create_parser_and_subparsers()
+    with pytest.raises(SystemExit) as exc:
+        parser.parse_args(arguments)
+    assert exc.value.code == 2
+    assert "Use / between Fabric path segments" in capsys.readouterr().err
+
+
+def test_fabric_path_keeps_escaped_slash_in_name():
+    parser, _ = create_parser_and_subparsers()
+    args = parser.parse_args(["trigger", "list", r"Ops\/Production.Workspace"])
+    assert args.path == r"Ops\/Production.Workspace"
+
+
+def test_trigger_create_help_neutrally_mentions_source_schema(capsys):
     parser, _ = create_parser_and_subparsers()
     with pytest.raises(SystemExit) as exc:
         parser.parse_args(["trigger", "create", "--help"])
     assert exc.value.code == 0
     help_text = capsys.readouterr().out
-    assert "DatabaseSchema.kql" in help_text
-    assert "definition.parts" in help_text
-    assert "sensitivity label" in help_text
+    assert "source table's columns" in help_text
+    assert "definition.parts" not in help_text
 
 
 def test_trigger_parser_exposes_seven_verbs_and_inline_inputs():
@@ -796,7 +854,7 @@ def test_trigger_discovery_returns_individual_rules():
     ]
 
 
-def test_trigger_get_normalizes_only_event_reference():
+def test_trigger_get_returns_resolved_event_reference():
     _, entities, match = _generated_entities()
     details = fab_trigger._trigger_details(match)
     rule = next(
@@ -806,7 +864,7 @@ def test_trigger_get_normalizes_only_event_reference():
         rule["payload"]["definition"]["instance"]["steps"][0]["rows"][0]["arguments"][
             0
         ]["arguments"][0]["value"]
-        == "$sourceEvent"
+        == match["source_event"]["uniqueIdentifier"]
     )
     assert details["sourceEventId"] == match["source_event"]["uniqueIdentifier"]
     assert details["sourceId"] == match["source"]["uniqueIdentifier"]
@@ -814,6 +872,76 @@ def test_trigger_get_normalizes_only_event_reference():
         not fab_trigger._is_source_event_entity(entity)
         for entity in details["entities"]
     )
+
+
+def test_trigger_write_text_is_concise_and_includes_source_and_state(monkeypatch):
+    workspace, _, match = _generated_entities()
+    details = fab_trigger._trigger_details(match)
+    output = {}
+    monkeypatch.setattr(
+        fab_trigger.fab_ui,
+        "print_output_format",
+        lambda *args, **kwargs: output.update(kwargs),
+    )
+    fab_trigger._print_write_result(
+        Namespace(output_format="text"), "Created", workspace, details
+    )
+    assert details["name"] in output["message"]
+    assert details["id"] in output["message"]
+    assert workspace.path in output["message"]
+    assert details["state"].lower() in output["message"]
+    assert "$sourceEvent" not in output["message"]
+    assert output["data"] is None
+
+
+@pytest.mark.parametrize("output_format", ["text", "json"])
+def test_trigger_update_returns_persisted_result_without_readback(
+    monkeypatch, output_format
+):
+    workspace, entities, match = _generated_entities()
+    written = {}
+    output = {}
+    monkeypatch.setattr(fab_trigger, "_resolve_source", lambda path: workspace)
+    monkeypatch.setattr(fab_trigger, "_resolve_one", lambda args, source: match)
+    monkeypatch.setattr(
+        fab_trigger,
+        "_write_entities",
+        lambda args, item, parts, updated: written.update(entities=updated),
+    )
+    monkeypatch.setattr(
+        fab_trigger.fab_ui,
+        "print_output_format",
+        lambda *args, **kwargs: output.update(kwargs),
+    )
+    args = Namespace(
+        path="Operations.Workspace",
+        patch_json=json.dumps(
+            [
+                {
+                    "uniqueIdentifier": match["rule"]["uniqueIdentifier"],
+                    "payload": {"name": "New name"},
+                }
+            ]
+        ),
+        event_types=None,
+        event_group_type=None,
+        output_format=output_format,
+    )
+    fab_trigger.update_command.__wrapped__.__wrapped__(args)
+    assert "Updated trigger 'New name'" in output["message"]
+    assert match["rule"]["uniqueIdentifier"] in output["message"]
+    assert workspace.path in output["message"]
+    assert "running" in output["message"]
+    if output_format == "json":
+        saved = fab_trigger._find_triggers_in_definition(
+            match["activator"], written["entities"], [], workspace
+        )[0]
+        assert output["data"] == fab_trigger._trigger_details(saved)
+        assert (
+            output["data"]["sourceEventId"] == match["source_event"]["uniqueIdentifier"]
+        )
+    else:
+        assert output["data"] is None
 
 
 def test_trigger_source_setting_update_rotates_generated_source_id():
@@ -1284,6 +1412,7 @@ def test_eventstream_create_writes_service_entities_and_disabled_rule(monkeypatc
     )
     args = Namespace(
         path="Operations.Workspace/Events.Eventstream",
+        output_format="json",
         entities_json=json.dumps(_trigger_entities()),
         event_types=None,
         event_group_type="Microsoft.Fabric.WorkspaceEvents",

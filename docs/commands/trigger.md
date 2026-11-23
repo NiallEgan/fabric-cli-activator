@@ -4,6 +4,25 @@ The `trigger` command group manages individual Activator rules stored in Reflex
 item definitions. The source path is the primary address; use `--activator` only
 to select a particular Activator when a rule ID is ambiguous.
 
+## Create a KQL Database trigger
+
+Use `/` between Fabric path segments, including on Windows. Check the source
+table's columns before writing the query.
+
+Supply the rule and actions in `$entities` as described below, then create the
+trigger stopped:
+
+```powershell
+fab trigger create Operations.Workspace/Telemetry.KQLDatabase $entities `
+  --query 'Telemetry | project Timestamp, Value' `
+  --interval 300 --snapshot --stopped
+```
+
+The success response identifies the persisted trigger, source, and state. Use
+`--json` for the resolved rule and source settings. Success confirms the
+definition write; it does not establish that the rule has executed or delivered
+an action.
+
 ## Commands
 
 | Command | Description |
@@ -122,31 +141,11 @@ causes an error. An explicit `--activator` path reuses an existing `.Reflex`
 item or creates it at that path when absent. Caller-supplied entity IDs are
 preserved and collisions fail.
 
-## Create a KQL Database trigger
+## KQL Database source settings
 
 Use the KQL Database item path, not its containing Eventhouse path, so the
 source is bound to an exact database. The query interval must be between 60 and
 86,400 seconds.
-
-To inspect the database's saved schema script, retrieve its definition:
-
-```powershell
-fab get Operations.Workspace/Telemetry.KQLDatabase --json -f -q definition.parts
-```
-
-Look for `DatabaseSchema.kql` in the returned parts. The script is the saved
-item definition, which may not reflect subsequent database changes.
-The `-f` flag explicitly accepts retrieval without the sensitivity label and
-avoids the confirmation prompt in noninteractive environments. `fab table
-schema` reads OneLake Delta tables and requires OneLake availability; it does
-not inspect the native KQL schema.
-
-```powershell
-fab trigger create Operations.Workspace/Telemetry.KQLDatabase $entities `
-  --query 'Telemetry | project Timestamp, Value' `
-  --interval 300 `
-  --snapshot
-```
 
 Choose exactly one mode: `--snapshot` for current-state data without a
 reasonable timestamp, or event-time ingestion with `--time-field` and exactly
@@ -262,8 +261,9 @@ fab trigger delete Operations.Workspace --id 11111111-2222-4333-8444-55555555555
 ```
 
 `get` returns editable downstream entities with object-form
-`definition.instance`, `$sourceEvent` references, and the actual generated
-SourceEvent ID in metadata. `update --input` accepts an inline JSON array of
+`definition.instance` and resolved SourceEvent IDs. Create input uses the
+`$sourceEvent` placeholder; readback and update use the actual ID.
+`update --input` accepts an inline JSON array of
 partial entities matched by `uniqueIdentifier`. Within each entity, object
 members use JSON Merge Patch semantics: omitted properties are unchanged,
 `null` removes an object property, and supplied arrays replace the entire array.
