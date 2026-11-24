@@ -33,6 +33,14 @@ _SOURCE_EVENT_PLACEHOLDER = "$sourceEvent"
 _REALTIME_HUB_SOURCE_TYPE = "realTimeHubSource-v1"
 _SOURCE_EVENT_TEMPLATE = "SourceEvent"
 _RULE_TEMPLATE = "EventTrigger"
+_SOURCE_ENTITY_TYPES = {
+    _REALTIME_HUB_SOURCE_TYPE,
+    "eventstreamSource-v1",
+    "kqlSource-v1",
+    "digitalTwinBuilderSource-v1",
+    "powerBiSource-v1",
+    "simulatorSource-v1",
+}
 _ITEM_REFERENCE_KEYS = {
     "artifactId",
     "dashboardId",
@@ -622,7 +630,9 @@ def _list_search_workspaces(args: Namespace, source: FabricElement) -> list[Work
     return list(workspaces.values())
 
 
-def _find_matches(args: Namespace, source: FabricElement) -> list[dict[str, Any]]:
+def _find_matches(
+    args: Namespace, source: FabricElement, fallback_rule_id: str | None = None
+) -> list[dict[str, Any]]:
     source_id = source.id
     activator_filter: Item | None = None
     if getattr(args, "activator", None):
@@ -653,7 +663,11 @@ def _find_matches(args: Namespace, source: FabricElement) -> list[dict[str, Any]
                 str(ItemType.REFLEX),
             )
             entities, parts = _load_entities(args, item)
-            matches.extend(_find_triggers_in_definition(item, entities, parts, source))
+            matches.extend(
+                _find_triggers_in_definition(
+                    item, entities, parts, source, fallback_rule_id
+                )
+            )
     if activator_filter and not any(
         match["activator"].id == activator_filter.id for match in matches
     ):
@@ -665,7 +679,9 @@ def _find_matches(args: Namespace, source: FabricElement) -> list[dict[str, Any]
         ):
             entities, parts = _load_entities(args, activator_filter)
             matches.extend(
-                _find_triggers_in_definition(activator_filter, entities, parts, source)
+                _find_triggers_in_definition(
+                    activator_filter, entities, parts, source, fallback_rule_id
+                )
             )
     if source_id is None:
         raise _invalid_input("The source path does not identify a Fabric resource.")
@@ -676,7 +692,7 @@ def _resolve_one(args: Namespace, source: FabricElement) -> dict[str, Any]:
     trigger_id = args.id
     matches = [
         match
-        for match in _find_matches(args, source)
+        for match in _find_matches(args, source, fallback_rule_id=trigger_id)
         if match["rule"].get("uniqueIdentifier") == trigger_id
     ]
     if not matches:
@@ -698,19 +714,13 @@ def _find_triggers_in_definition(
     entities: list[dict[str, Any]],
     parts: list[dict[str, Any]],
     source: FabricElement,
+    fallback_rule_id: str | None = None,
 ) -> list[dict[str, Any]]:
+    by_id = {entity["uniqueIdentifier"]: entity for entity in entities}
     sources = [
         entity
         for entity in entities
-        if entity.get("type")
-        in {
-            _REALTIME_HUB_SOURCE_TYPE,
-            "eventstreamSource-v1",
-            "kqlSource-v1",
-            "digitalTwinBuilderSource-v1",
-            "powerBiSource-v1",
-            "simulatorSource-v1",
-        }
+        if entity.get("type") in _SOURCE_ENTITY_TYPES
         and _source_matches(entity, source)
     ]
     triggers: list[dict[str, Any]] = []
@@ -726,11 +736,24 @@ def _find_triggers_in_definition(
         for rule in entities:
             if not _is_rule_entity(rule):
                 continue
-            referenced_events = {
-                entity_id
-                for entity_id in source_event_ids
-                if _has_reference(rule, "EventReference", entity_id)
-            }
+            referenced_events = source_event_ids.intersection(
+                _transitive_reference_ids(rule, by_id)
+            )
+            if (
+                not referenced_events
+                and rule["uniqueIdentifier"] == fallback_rule_id
+                and _container_id(rule)
+                and _container_id(rule) == _container_id(source_entity)
+            ):
+                # ID fallback is safe only with an unambiguous source in this container.
+                container_sources = [
+                    entity
+                    for entity in entities
+                    if entity.get("type") in _SOURCE_ENTITY_TYPES
+                    and _container_id(entity) == _container_id(rule)
+                ]
+                if len(container_sources) == 1 and len(source_event_ids) == 1:
+                    referenced_events = source_event_ids
             if not referenced_events:
                 continue
             source_event = next(
@@ -764,6 +787,25 @@ def _find_triggers_in_definition(
                 }
             )
     return triggers
+
+
+def _transitive_reference_ids(
+    entity: dict[str, Any], by_id: dict[str, dict[str, Any]]
+) -> set[str]:
+    visited = {entity["uniqueIdentifier"]}
+    pending = list(_entity_reference_ids(entity))
+    references: set[str] = set()
+    while pending:
+        identifier = pending.pop()
+        if identifier in visited:
+            continue
+        visited.add(identifier)
+        referenced = by_id.get(identifier)
+        if referenced is None or _is_rule_entity(referenced):
+            continue
+        references.add(identifier)
+        pending.extend(_entity_reference_ids(referenced))
+    return references
 
 
 def _source_matches(source_entity: dict[str, Any], source: FabricElement) -> bool:

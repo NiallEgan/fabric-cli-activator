@@ -148,6 +148,10 @@ with `stream`, `detection`, and `action` objects. The CLI sends the model to the
 [Activator remote MCP server](https://learn.microsoft.com/en-us/fabric/real-time-intelligence/mcp-remote-activator).
 The server starts a new rule immediately. With `--stopped`, the CLI stops it
 after creation, so the rule can run briefly before the stop completes.
+Source-based listing and lookup follow split-event and attribute references as
+well as direct event references. ID lookup also supports a container fallback
+when that container has exactly one source and SourceEvent; ambiguous source
+bindings are not inferred.
 
 Use the KQL Database item path, not its containing Eventhouse path, so the
 source is bound to an exact database. The query interval must be between 60 and

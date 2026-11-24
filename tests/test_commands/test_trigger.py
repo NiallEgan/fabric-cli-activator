@@ -3,6 +3,7 @@
 
 import base64
 import asyncio
+import copy
 import json
 from argparse import Namespace
 from contextlib import asynccontextmanager
@@ -1336,7 +1337,7 @@ def test_trigger_ambiguous_id_requires_activator(monkeypatch):
     )
     second["activator"] = second_activator
     monkeypatch.setattr(
-        fab_trigger, "_find_matches", lambda args, source: [match, second]
+        fab_trigger, "_find_matches", lambda args, source, **kwargs: [match, second]
     )
 
     with pytest.raises(FabricCLIError) as error:
@@ -1356,7 +1357,7 @@ def test_trigger_resolution_preserves_requested_id_during_definition_reads(
     workspace, _, match = _generated_entities()
     requested_id = match["rule"]["uniqueIdentifier"]
 
-    def find_matches(args, source):
+    def find_matches(args, source, **kwargs):
         args.id = match["activator"].id
         return [match]
 
@@ -1367,6 +1368,148 @@ def test_trigger_resolution_preserves_requested_id_during_definition_reads(
     )
 
     assert resolved is match
+
+
+def _split_rule_entities():
+    workspace, entities, match = _generated_entities()
+    rule = match["rule"]
+    rule["payload"]["definition"]["instance"] = {
+        "templateId": "AttributeTrigger",
+        "steps": [{"arguments": [{"name": "entityId", "value": "value-attribute"}]}],
+    }
+    for entity in entities:
+        if entity["uniqueIdentifier"] == rule["uniqueIdentifier"]:
+            entity["payload"]["definition"] = copy.deepcopy(
+                rule["payload"]["definition"]
+            )
+    for identifier, template, reference in (
+        ("split-event", "SplitEvent", match["source_event"]["uniqueIdentifier"]),
+        ("value-attribute", "BasicEventAttribute", "split-event"),
+    ):
+        entities.append(
+            {
+                "uniqueIdentifier": identifier,
+                "type": "timeSeriesView-v1",
+                "payload": {
+                    "definition": {
+                        "type": (
+                            "Attribute"
+                            if template == "BasicEventAttribute"
+                            else "Event"
+                        ),
+                        "instance": {
+                            "templateId": template,
+                            "steps": [
+                                {
+                                    "arguments": [
+                                        {"name": "entityId", "value": reference}
+                                    ]
+                                }
+                            ],
+                        },
+                    },
+                },
+            }
+        )
+    return workspace, entities, match
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_trigger_resolution_follows_source_reference_chain(split):
+    workspace, entities, original = (
+        _split_rule_entities() if split else _generated_entities()
+    )
+    matches = fab_trigger._find_triggers_in_definition(
+        original["activator"], entities, [], workspace
+    )
+    assert len(matches) == 1
+    assert (
+        matches[0]["rule"]["uniqueIdentifier"] == original["rule"]["uniqueIdentifier"]
+    )
+    assert (
+        matches[0]["source_event"]["uniqueIdentifier"]
+        == original["source_event"]["uniqueIdentifier"]
+    )
+    if split:
+        assert {"split-event", "value-attribute"}.issubset(
+            {entity["uniqueIdentifier"] for entity in matches[0]["downstream"]}
+        )
+
+
+def test_trigger_reference_chain_handles_cycles_and_does_not_cross_rules():
+    workspace, entities, original = _split_rule_entities()
+    split = next(
+        entity for entity in entities if entity["uniqueIdentifier"] == "split-event"
+    )
+    split["payload"]["definition"]["instance"]["steps"].append(
+        {"arguments": [{"name": "entityId", "value": "value-attribute"}]}
+    )
+    unrelated = copy.deepcopy(original["rule"])
+    unrelated["uniqueIdentifier"] = "another-rule"
+    unrelated["payload"]["definition"]["instance"] = {
+        "steps": [
+            {
+                "arguments": [
+                    {"name": "entityId", "value": original["rule"]["uniqueIdentifier"]}
+                ]
+            }
+        ]
+    }
+    entities.append(unrelated)
+    matches = fab_trigger._find_triggers_in_definition(
+        original["activator"], entities, [], workspace
+    )
+    assert [match["rule"]["uniqueIdentifier"] for match in matches] == [
+        original["rule"]["uniqueIdentifier"]
+    ]
+
+
+def test_trigger_id_fallback_requires_unambiguous_source_container():
+    workspace, entities, original = _generated_entities()
+    rule = next(entity for entity in entities if fab_trigger._is_rule_entity(entity))
+    rule["payload"]["definition"]["instance"] = {"templateId": "UnrecognizedRule"}
+    assert (
+        fab_trigger._find_triggers_in_definition(
+            original["activator"], entities, [], workspace
+        )
+        == []
+    )
+    matches = fab_trigger._find_triggers_in_definition(
+        original["activator"], entities, [], workspace, rule["uniqueIdentifier"]
+    )
+    assert len(matches) == 1
+    assert matches[0]["rule"]["uniqueIdentifier"] == rule["uniqueIdentifier"]
+    other_source = copy.deepcopy(original["source"])
+    other_source["uniqueIdentifier"] = "other-source"
+    entities.append(other_source)
+    assert (
+        fab_trigger._find_triggers_in_definition(
+            original["activator"], entities, [], workspace, rule["uniqueIdentifier"]
+        )
+        == []
+    )
+
+
+@pytest.mark.parametrize("running", [False, True])
+def test_trigger_split_rule_can_change_running_state(monkeypatch, running):
+    workspace, entities, original = _split_rule_entities()
+    match = fab_trigger._find_triggers_in_definition(
+        original["activator"], entities, [], workspace
+    )[0]
+    written = {}
+    monkeypatch.setattr(
+        fab_trigger,
+        "_write_entities",
+        lambda args, activator, parts, entities: written.update(entities=entities),
+    )
+    monkeypatch.setattr(
+        fab_trigger.fab_ui, "print_output_format", lambda *args, **kwargs: None
+    )
+    fab_trigger._set_running_state(Namespace(), match, running)
+    rule = next(
+        entity for entity in written["entities"] if fab_trigger._is_rule_entity(entity)
+    )
+    assert rule["payload"]["definition"]["settings"]["shouldRun"] is running
 
 
 def _eventstream_topology() -> dict:
