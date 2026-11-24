@@ -143,6 +143,12 @@ preserved and collisions fail.
 
 ## KQL Database source settings
 
+For a simple-model rule, pass `--name`, optional `--description`, and `--model`
+with `stream`, `detection`, and `action` objects. The CLI sends the model to the
+[Activator remote MCP server](https://learn.microsoft.com/en-us/fabric/real-time-intelligence/mcp-remote-activator).
+The server starts a new rule immediately. With `--stopped`, the CLI stops it
+after creation, so the rule can run briefly before the stop completes.
+
 Use the KQL Database item path, not its containing Eventhouse path, so the
 source is bound to an exact database. The query interval must be between 60 and
 86,400 seconds.
@@ -153,7 +159,8 @@ generates start and end parameters covering the previous hour in UTC. When the
 query begins with a declaration, it must contain exactly two datetime
 parameters in start, end order. Without a declaration, the CLI prepends one
 for `startTime` and `endTime`. Pass `--query-parameters` to override the
-defaults or use a different declaration.
+defaults or use a different declaration. The query must reference both time
+parameters for incremental querying.
 
 ```powershell
 fab trigger create Operations.Workspace/Telemetry.KQLDatabase $entities `

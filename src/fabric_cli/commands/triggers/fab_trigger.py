@@ -82,6 +82,13 @@ _SOURCE_PROVISIONING_BLOCKERS = {
 @handle_exceptions()
 @set_command_context()
 def create_command(args: Namespace) -> None:
+    if getattr(args, "model", None) is not None:
+        _create_smapi_trigger(args)
+        return
+    if not getattr(args, "entities_json", None):
+        raise _invalid_input("Supply entity JSON or --model.")
+    if getattr(args, "name", None) or getattr(args, "description", None):
+        raise _invalid_input("--name and --description require --model.")
     source = _resolve_source(args.path)
     event_types: list[str] | None = None
     tenant_id: str | None = None
@@ -320,6 +327,87 @@ def create_command(args: Namespace) -> None:
         raise
 
     _print_write_result(args, "Created", source, details)
+
+
+def _create_smapi_trigger(args: Namespace) -> None:
+    from fabric_cli.client.fab_api_trigger_mcp import create_rule
+
+    if getattr(args, "entities_json", None) is not None:
+        raise _invalid_input("Use either entity JSON or --model, not both.")
+    name = getattr(args, "name", None)
+    if not isinstance(name, str) or not name.strip():
+        raise _invalid_input("--name is required with --model.")
+    description = getattr(args, "description", None) or name
+    if not isinstance(description, str) or not description.strip():
+        raise _invalid_input("--description must be non-empty.")
+    model = _parse_json_object(args.model, "--model")
+    if any(
+        not isinstance(model.get(key), dict)
+        for key in ("stream", "detection", "action")
+    ):
+        raise _invalid_input("--model requires stream, detection, and action objects.")
+    source = _resolve_source(args.path)
+    if not isinstance(source, Item) or source.item_type != ItemType.KQL_DATABASE:
+        raise _invalid_input("Simple-model triggers require a KQL Database source.")
+    if (
+        getattr(args, "event_types", None)
+        or getattr(args, "event_group_type", "Microsoft.Fabric.WorkspaceEvents")
+        != "Microsoft.Fabric.WorkspaceEvents"
+        or _has_powerbi_source_options(args)
+        or _has_eventstream_source_options(args)
+    ):
+        raise _invalid_input("Simple-model triggers only support KQL source options.")
+    settings = _validate_kql_source_settings(args)
+    target, is_new = _resolve_or_create_destination(
+        args, source.workspace, name, existing=False
+    )
+    if is_new:
+        target = _create_activator_item(args, target)
+    if (
+        not target.id
+        or not target.workspace.id
+        or not source.id
+        or not source.workspace.id
+    ):
+        raise _invalid_input(
+            "The Activator and KQL Database must have workspace and item IDs."
+        )
+    payload: dict[str, Any] = {
+        "eventhouseItem": {
+            "itemId": source.id,
+            "workspaceId": source.workspace.id,
+            "itemType": "KustoDatabase",
+        },
+        "runSettings": {"executionIntervalInSeconds": settings["interval"]},
+        "query": {"queryString": settings["query"]},
+        "queryParameters": settings["query_parameters"],
+    }
+    if settings["time_field"] is not None:
+        payload["eventTimeSettings"] = {"timeFieldName": settings["time_field"]}
+        if settings["ingestion_delay"] is not None:
+            payload["eventTimeSettings"]["ingestionDelayInSeconds"] = settings[
+                "ingestion_delay"
+            ]
+    result = create_rule(
+        target.workspace.id,
+        target.id,
+        name,
+        description,
+        payload,
+        model,
+        stopped=args.stopped,
+    )
+    _print_write_result(
+        args,
+        "Created",
+        source,
+        {
+            "id": result["ruleId"],
+            "name": name,
+            "state": "Stopped" if args.stopped else "Running",
+            "activator": {"id": target.id, "path": target.path},
+        },
+    )
 
 
 @handle_exceptions()

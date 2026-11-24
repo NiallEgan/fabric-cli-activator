@@ -2,8 +2,10 @@
 # Licensed under the MIT License.
 
 import base64
+import asyncio
 import json
 from argparse import Namespace
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -586,6 +588,207 @@ def test_kql_create_preserves_explicit_query_parameters():
     )
     assert settings["query"] == query
     assert settings["query_parameters"] == parameters
+
+
+def test_smapi_create_uses_generated_kql_source_and_short_output(monkeypatch):
+    from fabric_cli.client import fab_api_trigger_mcp
+
+    workspace = _workspace()
+    database = Item(
+        "Telemetry",
+        "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+        workspace,
+        str(ItemType.KQL_DATABASE),
+    )
+    activator = Item(
+        "Alerts",
+        "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+        workspace,
+        str(ItemType.REFLEX),
+    )
+    captured = {}
+    monkeypatch.setattr(fab_trigger, "_resolve_source", lambda path: database)
+    monkeypatch.setattr(
+        fab_trigger,
+        "_resolve_or_create_destination",
+        lambda *args, **kwargs: (activator, False),
+    )
+
+    def create_rule(
+        workspace_id, artifact_id, name, description, source, model, stopped
+    ):
+        captured.update(
+            workspace_id=workspace_id,
+            artifact_id=artifact_id,
+            source=source,
+            model=model,
+            stopped=stopped,
+        )
+        return {"ruleId": "rule-id"}
+
+    monkeypatch.setattr(fab_api_trigger_mcp, "create_rule", create_rule)
+    monkeypatch.setattr(
+        fab_trigger,
+        "_print_write_result",
+        lambda args, verb, source, details: captured.update(details=details),
+    )
+    fab_trigger._create_smapi_trigger(
+        Namespace(
+            path="Telemetry.KQLDatabase",
+            name="Alert",
+            description="Test",
+            model=json.dumps({"stream": {}, "detection": {}, "action": {}}),
+            entities_json=None,
+            activator="Alerts.Reflex",
+            query="Telemetry | where Timestamp between (startTime .. endTime)",
+            interval=300,
+            time_field="Timestamp",
+            query_parameters_json=None,
+            ingestion_delay=None,
+            snapshot=False,
+            stopped=True,
+        )
+    )
+    assert captured["workspace_id"] == workspace.id
+    assert captured["artifact_id"] == activator.id
+    assert captured["source"]["eventhouseItem"]["itemId"] == database.id
+    assert [item["type"] for item in captured["source"]["queryParameters"]] == [
+        "DURATION_START",
+        "DURATION_END",
+    ]
+    assert captured["stopped"] is True
+    assert captured["details"]["id"] == "rule-id"
+    assert captured["details"]["state"] == "Stopped"
+
+
+def test_smapi_create_stops_only_after_rule_is_created(monkeypatch):
+    from fabric_cli.client import fab_api_trigger_mcp
+
+    calls = []
+
+    class FakeSession:
+        def __init__(self, *args):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def initialize(self):
+            pass
+
+        async def call_tool(self, name, arguments):
+            calls.append((name, arguments))
+            if name == "create_rule":
+                return SimpleNamespace(
+                    isError=False, structuredContent={"ruleId": "rule-id"}, content=[]
+                )
+            return SimpleNamespace(isError=False, content=[])
+
+    @asynccontextmanager
+    async def transport(*args, **kwargs):
+        yield (None, None, None)
+
+    monkeypatch.setattr(fab_api_trigger_mcp, "streamablehttp_client", transport)
+    monkeypatch.setattr(fab_api_trigger_mcp, "ClientSession", FakeSession)
+    result = asyncio.run(
+        fab_api_trigger_mcp._create_rule(
+            "https://example.com",
+            "token",
+            {"artifactId": "item-id", "workspaceId": "ws-id"},
+            True,
+        )
+    )
+    assert result["ruleId"] == "rule-id"
+    assert [call[0] for call in calls] == ["create_rule", "stop_rule"]
+    assert calls[1][1]["stopRuleParams"]["ruleId"] == "rule-id"
+
+
+def test_smapi_stop_failure_reports_created_rule(monkeypatch):
+    from fabric_cli.client import fab_api_trigger_mcp
+
+    class FakeSession:
+        def __init__(self, *args):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def initialize(self):
+            pass
+
+        async def call_tool(self, name, arguments):
+            if name == "create_rule":
+                return SimpleNamespace(
+                    isError=False, structuredContent={"ruleId": "rule-id"}, content=[]
+                )
+            return SimpleNamespace(
+                isError=True, content=[SimpleNamespace(type="text", text="stop failed")]
+            )
+
+    @asynccontextmanager
+    async def transport(*args, **kwargs):
+        yield (None, None, None)
+
+    monkeypatch.setattr(fab_api_trigger_mcp, "streamablehttp_client", transport)
+    monkeypatch.setattr(fab_api_trigger_mcp, "ClientSession", FakeSession)
+    with pytest.raises(FabricCLIError) as error:
+        asyncio.run(
+            fab_api_trigger_mcp._create_rule(
+                "https://example.com",
+                "token",
+                {"artifactId": "item-id", "workspaceId": "ws-id"},
+                True,
+            )
+        )
+    assert "rule-id" in error.value.message
+    assert "could not be stopped" in error.value.message
+
+
+def test_smapi_create_failure_preserves_service_error(monkeypatch):
+    from fabric_cli.client import fab_api_trigger_mcp
+
+    class FakeSession:
+        def __init__(self, *args):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def initialize(self):
+            pass
+
+        async def call_tool(self, name, arguments):
+            return SimpleNamespace(
+                isError=True,
+                content=[SimpleNamespace(type="text", text="query is invalid")],
+            )
+
+    @asynccontextmanager
+    async def transport(*args, **kwargs):
+        yield (None, None, None)
+
+    monkeypatch.setattr(fab_api_trigger_mcp, "streamablehttp_client", transport)
+    monkeypatch.setattr(fab_api_trigger_mcp, "ClientSession", FakeSession)
+    with pytest.raises(FabricCLIError) as error:
+        asyncio.run(
+            fab_api_trigger_mcp._create_rule(
+                "https://example.com",
+                "token",
+                {"artifactId": "item-id", "workspaceId": "ws-id"},
+                True,
+            )
+        )
+    assert "query is invalid" in error.value.message
+    assert "item-id" in error.value.message
 
 
 def test_kql_update_time_field_generates_parameters(monkeypatch):

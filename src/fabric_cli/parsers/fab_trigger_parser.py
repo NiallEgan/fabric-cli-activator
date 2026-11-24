@@ -39,7 +39,16 @@ def register_parser(subparsers: _SubParsersAction) -> None:
         "path", type=fabric_path, help="Workspace or source artifact path."
     )
     create_parser.add_argument(
-        "entities_json", help="Inline JSON array of rule, view, and action entities."
+        "entities_json",
+        nargs="?",
+        help="Inline JSON array of rule, view, and action entities.",
+    )
+    create_parser.add_argument("--name", help="Rule name for a simple-model trigger.")
+    create_parser.add_argument(
+        "--description", help="Description for a simple-model trigger."
+    )
+    create_parser.add_argument(
+        "--model", help="Inline JSON simple model with stream, detection and action."
     )
     create_parser.add_argument(
         "--activator", type=fabric_path, help="Activator item path to reuse or create."
@@ -64,7 +73,7 @@ def register_parser(subparsers: _SubParsersAction) -> None:
     create_parser.add_argument(
         "--stopped",
         action="store_true",
-        help="Create the trigger without starting it.",
+        help="Stop the trigger after creation; simple-model triggers briefly run first.",
     )
     create_parser.set_defaults(
         func=lazy_command(_trigger_module_path, "create_command")
