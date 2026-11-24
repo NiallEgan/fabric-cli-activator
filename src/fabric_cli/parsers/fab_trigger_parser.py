@@ -149,7 +149,10 @@ def _add_kql_source_arguments(parser, update: bool = False) -> None:
     parser.add_argument(
         "--query-parameters",
         dest="query_parameters_json",
-        help="Inline JSON array of KQL source query parameters.",
+        help=(
+            "Inline JSON KQL parameters; defaults to a one-hour UTC window "
+            "when --time-field is set."
+        ),
     )
     parser.add_argument(
         "--snapshot",

@@ -4,6 +4,7 @@
 import base64
 import json
 from argparse import Namespace
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -501,6 +502,126 @@ def test_kql_create_requires_an_explicit_time_axis_or_snapshot_mode():
         fab_trigger._validate_kql_source_settings(args)
 
     assert error.value.status_code == fab_constant.ERROR_INVALID_INPUT
+
+
+@pytest.mark.parametrize(
+    ("query", "expected_query", "names"),
+    [
+        (
+            "Telemetry | where Timestamp between (startTime .. endTime)",
+            "declare query_parameters(startTime:datetime, endTime:datetime);\n"
+            "Telemetry | where Timestamp between (startTime .. endTime)",
+            ("startTime", "endTime"),
+        ),
+        (
+            "// source query\nDECLARE query_parameters(fromUtc: datetime, toUtc:datetime); Telemetry",
+            "// source query\nDECLARE query_parameters(fromUtc: datetime, toUtc:datetime); Telemetry",
+            ("fromUtc", "toUtc"),
+        ),
+    ],
+)
+def test_kql_create_generates_time_parameters(
+    monkeypatch, query, expected_query, names
+):
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 11, 24, 11, 35, tzinfo=timezone.utc)
+
+    monkeypatch.setattr(fab_trigger, "datetime", FixedDateTime)
+    args = Namespace(
+        query=query,
+        interval=300,
+        time_field="Timestamp",
+        ingestion_delay=None,
+        query_parameters_json=None,
+        snapshot=False,
+    )
+    settings = fab_trigger._validate_kql_source_settings(args)
+    assert settings["query"] == expected_query
+    assert settings["query_parameters"] == [
+        {"name": names[0], "type": "DURATION_START", "value": "2026-11-24T10:35:00Z"},
+        {"name": names[1], "type": "DURATION_END", "value": "2026-11-24T11:35:00Z"},
+    ]
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "declare query_parameters(a:datetime); Telemetry",
+        "declare query_parameters(a:datetime, b:string); Telemetry",
+        "declare query_parameters(a:datetime, A:datetime); Telemetry",
+        "set query_timeout=1m; declare query_parameters(a:datetime, b:datetime); Telemetry",
+    ],
+)
+def test_kql_create_rejects_ambiguous_automatic_parameters(query):
+    with pytest.raises(FabricCLIError):
+        fab_trigger._validate_kql_source_settings(
+            Namespace(
+                query=query,
+                interval=300,
+                time_field="Timestamp",
+                ingestion_delay=None,
+                query_parameters_json=None,
+                snapshot=False,
+            )
+        )
+
+
+def test_kql_create_preserves_explicit_query_parameters():
+    parameters = [
+        {"name": "a", "type": "DURATION_START", "value": "2026-01-01T00:00:00Z"},
+        {"name": "b", "type": "DURATION_END", "value": "2026-01-01T01:00:00Z"},
+    ]
+    query = "declare query_parameters(a:datetime, b:datetime); Telemetry"
+    settings = fab_trigger._validate_kql_source_settings(
+        Namespace(
+            query=query,
+            interval=300,
+            time_field="Timestamp",
+            ingestion_delay=None,
+            query_parameters_json=json.dumps(parameters),
+            snapshot=False,
+        )
+    )
+    assert settings["query"] == query
+    assert settings["query_parameters"] == parameters
+
+
+def test_kql_update_time_field_generates_parameters(monkeypatch):
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 11, 24, 11, 35, tzinfo=timezone.utc)
+
+    monkeypatch.setattr(fab_trigger, "datetime", FixedDateTime)
+    workspace = _workspace()
+    database = Item("Telemetry", "database-id", workspace, str(ItemType.KQL_DATABASE))
+    entities = fab_trigger._build_kql_source_entities(
+        _trigger_entities(), database, "Telemetry", 300, [], None, None, True, set()
+    )
+    activator = Item("Alerts", "activator-id", workspace, str(ItemType.REFLEX))
+    match = fab_trigger._find_triggers_in_definition(activator, entities, [], database)[
+        0
+    ]
+    updated = fab_trigger._update_kql_source_settings(
+        entities,
+        match,
+        Namespace(
+            query=None,
+            interval=None,
+            time_field="Timestamp",
+            ingestion_delay=None,
+            query_parameters_json=None,
+            snapshot=False,
+        ),
+    )
+    source = next(entity for entity in updated if entity["type"] == "kqlSource-v1")
+    assert source["payload"]["query"]["queryString"].startswith(
+        "declare query_parameters(startTime:datetime, endTime:datetime);"
+    )
+    assert source["payload"]["queryParameters"][0]["value"] == "2026-11-24T10:35:00Z"
+    assert source["payload"]["queryParameters"][1]["value"] == "2026-11-24T11:35:00Z"
 
 
 def test_kql_source_update_can_switch_to_snapshot_mode():

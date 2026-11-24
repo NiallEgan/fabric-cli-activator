@@ -6,8 +6,10 @@
 import base64
 import copy
 import json
+import re
 import uuid
 from argparse import Namespace
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from fabric_cli.client import fab_api_item as item_api
@@ -1635,6 +1637,16 @@ def _update_kql_source_settings(
     if time_field is not None:
         if not isinstance(time_field, str) or not time_field.strip():
             raise _invalid_input("--time-field must be a non-empty column name.")
+        if getattr(args, "query_parameters_json", None) is None:
+            query = payload.get("query")
+            if not isinstance(query, dict) or not isinstance(
+                query.get("queryString"), str
+            ):
+                raise _invalid_input("The current KQL query must be a string.")
+            query["queryString"], query_parameters = _default_kql_time_parameters(
+                query["queryString"]
+            )
+            payload["queryParameters"] = query_parameters
         if event_time_settings is None:
             event_time_settings = {}
             payload["eventTimeSettings"] = event_time_settings
@@ -2077,9 +2089,8 @@ def _validate_kql_source_settings(args: Namespace) -> dict[str, Any]:
         raise _invalid_input("--ingestion-delay must be a non-negative integer.")
     if ingestion_delay is not None and time_field is None:
         raise _invalid_input("--ingestion-delay requires --time-field.")
-    query_parameters = _parse_kql_query_parameters(
-        getattr(args, "query_parameters_json", None)
-    )
+    parameters_json = getattr(args, "query_parameters_json", None)
+    query_parameters = _parse_kql_query_parameters(parameters_json)
     if getattr(args, "snapshot", False):
         if time_field is not None or ingestion_delay is not None:
             raise _invalid_input(
@@ -2093,6 +2104,8 @@ def _validate_kql_source_settings(args: Namespace) -> dict[str, Any]:
         raise _invalid_input(
             "Specify --time-field for event-time ingestion or --snapshot for snapshot mode."
         )
+    elif parameters_json is None:
+        query, query_parameters = _default_kql_time_parameters(query)
     _validate_kql_time_axis(query_parameters, time_field)
     return {
         "query": query,
@@ -2260,6 +2273,49 @@ def _contains_scalar(value: Any, target: str) -> bool:
     if isinstance(value, list):
         return any(_contains_scalar(child, target) for child in value)
     return False
+
+
+def _default_kql_time_parameters(query: str) -> tuple[str, list[dict[str, Any]]]:
+    declaration = re.match(
+        r"\s*(?://[^\n]*\n\s*)*declare\s+query_parameters\s*\(([^()]*)\)\s*;",
+        query,
+        re.IGNORECASE,
+    )
+    if declaration:
+        entries = declaration.group(1).split(",")
+        parsed = [
+            re.fullmatch(r"\s*([A-Za-z_][A-Za-z0-9_]*)\s*:\s*datetime\s*", entry, re.I)
+            for entry in entries
+        ]
+        if len(parsed) != 2 or any(entry is None for entry in parsed):
+            raise _invalid_input(
+                "Automatic KQL parameters require exactly two datetime declarations "
+                "in start, end order; use --query-parameters for other declarations."
+            )
+        names = [entry.group(1) for entry in parsed if entry is not None]
+        if names[0].lower() == names[1].lower():
+            raise _invalid_input("KQL time parameter names must be distinct.")
+    else:
+        if re.search(r"\bdeclare\s+query_parameters\b", query, re.IGNORECASE):
+            raise _invalid_input(
+                "Cannot determine KQL query parameter declarations; use --query-parameters."
+            )
+        names = ["startTime", "endTime"]
+        query = (
+            "declare query_parameters(startTime:datetime, endTime:datetime);\n" + query
+        )
+    now = datetime.now(timezone.utc)
+    return query, [
+        {
+            "name": name,
+            "type": kind,
+            "value": instant.isoformat().replace("+00:00", "Z"),
+        }
+        for name, kind, instant in (
+            (names[0], "DURATION_START", now - timedelta(hours=1)),
+            (names[1], "DURATION_END", now),
+        )
+    ]
 
 
 def _parse_kql_query_parameters(value: str | None) -> list[dict[str, Any]]:

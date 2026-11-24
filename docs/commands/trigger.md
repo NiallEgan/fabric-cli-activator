@@ -148,16 +148,19 @@ source is bound to an exact database. The query interval must be between 60 and
 86,400 seconds.
 
 Choose exactly one mode: `--snapshot` for current-state data without a
-reasonable timestamp, or event-time ingestion with `--time-field` and exactly
-one `DURATION_START` and `DURATION_END` query parameter:
+reasonable timestamp, or event-time ingestion with `--time-field`. The CLI
+generates start and end parameters covering the previous hour in UTC. When the
+query begins with a declaration, it must contain exactly two datetime
+parameters in start, end order. Without a declaration, the CLI prepends one
+for `startTime` and `endTime`. Pass `--query-parameters` to override the
+defaults or use a different declaration.
 
 ```powershell
 fab trigger create Operations.Workspace/Telemetry.KQLDatabase $entities `
   --query 'declare query_parameters(startTime:datetime, endTime:datetime); Telemetry | where Timestamp between (startTime .. endTime) | project Timestamp, Value' `
   --interval 300 `
   --time-field Timestamp `
-  --ingestion-delay 120 `
-  --query-parameters '[{"name":"startTime","type":"DURATION_START","value":"2026-01-01T00:00:00Z"},{"name":"endTime","type":"DURATION_END","value":"2026-01-01T00:05:00Z"}]'
+  --ingestion-delay 120
 ```
 
 `update` accepts the same query, interval, and event-time options.
