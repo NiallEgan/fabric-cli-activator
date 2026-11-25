@@ -145,6 +145,65 @@ def test_workspace_event_create_builds_exact_event_subscription_graph():
     assert rule["payload"]["definition"]["settings"]["shouldRun"] is False
 
 
+def test_pipeline_action_binding_survives_create_and_source_lookup():
+    workspace = _workspace()
+    rule, action = _trigger_entities()
+    pipeline_id = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+    action["payload"]["fabricItem"] = {
+        "workspaceId": workspace.id,
+        "itemId": pipeline_id,
+        "itemType": "Pipeline",
+    }
+    action["payload"]["jobType"] = "Pipeline"
+    binding = {
+        "name": "FabricItemBinding",
+        "kind": "FabricItemInvocation",
+        "arguments": [
+            {"name": "workspaceId", "type": "string", "value": workspace.id},
+            {"name": "itemId", "type": "string", "value": pipeline_id},
+            {"name": "itemType", "type": "string", "value": "Pipeline"},
+            {"name": "jobType", "type": "string", "value": "Pipeline"},
+            {
+                "name": "fabricJobConnectionDocumentId",
+                "type": "string",
+                "value": action["uniqueIdentifier"],
+            },
+            {"name": "additionalInformation", "type": "array", "values": []},
+            {"name": "parameters", "type": "array", "values": []},
+        ],
+    }
+    rule["payload"]["definition"]["instance"]["steps"].append(
+        {"name": "ActStep", "rows": [binding]}
+    )
+    entities = fab_trigger._build_workspace_event_entities(
+        [rule, action],
+        workspace,
+        "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "Microsoft.Fabric.WorkspaceEvents",
+        ["Microsoft.Fabric.ItemCreateSucceeded"],
+        False,
+        set(),
+    )
+    activator = Item(
+        "Alerts",
+        "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+        workspace,
+        str(ItemType.REFLEX),
+    )
+    matches = fab_trigger._find_triggers_in_definition(
+        activator, entities, [], workspace
+    )
+    assert len(matches) == 1
+    details = fab_trigger._trigger_details(matches[0])
+    assert action in details["entities"]
+    returned_rule = next(
+        entity for entity in details["entities"] if fab_trigger._is_rule_entity(entity)
+    )
+    assert returned_rule["payload"]["definition"]["instance"]["steps"][-1]["rows"] == [
+        binding
+    ]
+
+
 def test_trigger_create_generates_source_and_source_event(monkeypatch):
     workspace = _workspace()
     target = Item(

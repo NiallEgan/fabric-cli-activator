@@ -150,6 +150,8 @@ with `stream`, `detection`, and `action` objects. The CLI sends the model to the
 [Activator remote MCP server](https://learn.microsoft.com/en-us/fabric/real-time-intelligence/mcp-remote-activator).
 The simple-model path accepts KQL Database sources only; it does not support
 Eventstream or workspace-event sources. Those sources use entity JSON instead.
+It supports email and Teams actions, not Fabric item invocation; use entity
+JSON to configure a Data Pipeline action.
 The server starts a new rule immediately. With `--stopped`, the CLI stops it
 after creation, so the rule can run briefly before the stop completes.
 Source-based listing and lookup follow split-event and attribute references as
