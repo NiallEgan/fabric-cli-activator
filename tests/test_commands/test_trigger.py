@@ -105,6 +105,46 @@ def _generated_entities() -> tuple[Workspace, list[dict], dict]:
     return workspace, entities, match
 
 
+def test_workspace_event_create_builds_exact_event_subscription_graph():
+    workspace = _workspace()
+    rule = _trigger_entities()[0]
+    entities = fab_trigger._build_workspace_event_entities(
+        [rule],
+        workspace,
+        "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "Microsoft.Fabric.WorkspaceEvents",
+        [
+            "Microsoft.Fabric.ItemCreateSucceeded",
+            "Microsoft.Fabric.ItemDeleteSucceeded",
+        ],
+        False,
+        set(),
+    )
+    container, source, source_event, rule = entities
+    assert container["payload"]["type"] == "rthSubscriptions"
+    assert source["type"] == "realTimeHubSource-v1"
+    assert source["payload"]["connection"] == {
+        "scope": "Workspace",
+        "tenantId": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "workspaceId": workspace.id,
+        "eventGroupType": "Microsoft.Fabric.WorkspaceEvents",
+    }
+    assert source["payload"]["filterSettings"]["eventTypes"] == [
+        {"name": "Microsoft.Fabric.ItemCreateSucceeded"},
+        {"name": "Microsoft.Fabric.ItemDeleteSucceeded"},
+    ]
+    assert source["payload"]["parentContainer"]["targetUniqueIdentifier"] == (
+        container["uniqueIdentifier"]
+    )
+    assert fab_trigger._has_reference(
+        source_event, "SourceReference", source["uniqueIdentifier"]
+    )
+    assert fab_trigger._has_reference(
+        rule, "EventReference", source_event["uniqueIdentifier"]
+    )
+    assert rule["payload"]["definition"]["settings"]["shouldRun"] is False
+
+
 def test_trigger_create_generates_source_and_source_event(monkeypatch):
     workspace = _workspace()
     target = Item(
@@ -589,6 +629,40 @@ def test_kql_create_preserves_explicit_query_parameters():
     )
     assert settings["query"] == query
     assert settings["query_parameters"] == parameters
+
+
+@pytest.mark.parametrize("eventstream", [False, True])
+def test_smapi_rejects_non_kql_sources_before_creating_activator(
+    monkeypatch, eventstream
+):
+    workspace = _workspace()
+    source = (
+        Item(
+            "Events",
+            "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+            workspace,
+            str(ItemType.EVENTSTREAM),
+        )
+        if eventstream
+        else workspace
+    )
+    monkeypatch.setattr(fab_trigger, "_resolve_source", lambda path: source)
+
+    def unexpected_destination(*args, **kwargs):
+        pytest.fail("A destination must not be created for an unsupported source")
+
+    monkeypatch.setattr(
+        fab_trigger, "_resolve_or_create_destination", unexpected_destination
+    )
+    args = Namespace(
+        path="source",
+        entities_json=None,
+        name="Rule",
+        description=None,
+        model=json.dumps({"stream": {}, "detection": {}, "action": {}}),
+    )
+    with pytest.raises(FabricCLIError, match="require a KQL Database source"):
+        fab_trigger._create_smapi_trigger(args)
 
 
 def test_smapi_create_uses_generated_kql_source_and_short_output(monkeypatch):
@@ -1589,6 +1663,45 @@ def _eventstream_source_entities(eventstream_id: str, source_id: str) -> list[di
             },
         },
     ]
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_eventstream_rule_lookup_follows_service_source_event(split):
+    workspace, entities, original = (
+        _split_rule_entities() if split else _generated_entities()
+    )
+    eventstream = Item(
+        "Events",
+        "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+        workspace,
+        str(ItemType.EVENTSTREAM),
+    )
+    source, source_event = _eventstream_source_entities(
+        eventstream.id, "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+    )
+    old_event_id = original["source_event"]["uniqueIdentifier"]
+    entities = [
+        entity
+        for entity in entities
+        if entity["uniqueIdentifier"]
+        not in {original["source"]["uniqueIdentifier"], old_event_id}
+    ]
+    for entity in entities:
+        for node in fab_trigger._walk_dicts(entity):
+            if node.get("name") == "entityId" and node.get("value") == old_event_id:
+                node["value"] = source_event["uniqueIdentifier"]
+    entities.extend([source, source_event])
+    matches = fab_trigger._find_triggers_in_definition(
+        original["activator"], entities, [], eventstream
+    )
+    assert len(matches) == 1
+    assert (
+        matches[0]["rule"]["uniqueIdentifier"] == original["rule"]["uniqueIdentifier"]
+    )
+    assert (
+        matches[0]["source_event"]["uniqueIdentifier"]
+        == source_event["uniqueIdentifier"]
+    )
 
 
 def test_eventstream_provisioning_uses_generated_destination_and_source_ids(

@@ -43,8 +43,8 @@ CLI does not select the first result or mutate every match.
 
 ## Create a Real-Time Hub workspace trigger
 
-The currently verified create flow uses a workspace path and the public
-Real-Time Hub workspace-event definition contract. Pass a JSON array inline;
+The entity-based create flow uses a workspace path and the public Real-Time Hub
+workspace-event definition contract. Pass a JSON array inline;
 `definition.instance` values must be JSON objects. The Rule must contain an
 `EventReference` whose `entityId` is the reserved `$sourceEvent` placeholder.
 The CLI generates the source, `SourceEvent`, and dedicated container, then
@@ -52,6 +52,8 @@ resolves the placeholder before saving.
 Supply valid email, Teams, or Fabric item invocation actions in the inline
 entities; the CLI preserves their caller-provided IDs and action payloads but
 does not create connector connections or infer action settings.
+The definition write does not establish that a Real-Time Hub subscription is
+delivering events.
 
 ```powershell
 $entities = @'
@@ -146,6 +148,8 @@ preserved and collisions fail.
 For a simple-model rule, pass `--name`, optional `--description`, and `--model`
 with `stream`, `detection`, and `action` objects. The CLI sends the model to the
 [Activator remote MCP server](https://learn.microsoft.com/en-us/fabric/real-time-intelligence/mcp-remote-activator).
+The simple-model path accepts KQL Database sources only; it does not support
+Eventstream or workspace-event sources. Those sources use entity JSON instead.
 The server starts a new rule immediately. With `--stopped`, the CLI stops it
 after creation, so the rule can run briefly before the stop completes.
 Source-based listing and lookup follow split-event and attribute references as
