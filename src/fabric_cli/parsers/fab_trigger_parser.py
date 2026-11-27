@@ -31,8 +31,13 @@ def register_parser(subparsers: _SubParsersAction) -> None:
         "create",
         help="Create one trigger for a supported source.",
         epilog=(
-            "Check the source table's columns before writing a KQL query. "
-            "A successful create persists the trigger and reports its source and state."
+            "Entities may reach '$sourceEvent' directly from the Rule or through a "
+            "SplitEvent/attribute chain (per-object rules). Create validates entity "
+            "references and action bindings locally, checks KQL query columns against "
+            "the database (returning the table schema on a bad column), then reads the "
+            "persisted trigger back and prints its source, split, condition, actions "
+            "and state. Triggers start running unless --stopped is given. Use "
+            "--dry-run to run every check without writing anything."
         ),
     )
     create_parser.add_argument(
@@ -65,6 +70,11 @@ def register_parser(subparsers: _SubParsersAction) -> None:
         "--stopped",
         action="store_true",
         help="Create the trigger without starting it.",
+    )
+    create_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Validate the trigger and source and show the result without writing.",
     )
     create_parser.set_defaults(
         func=lazy_command(_trigger_module_path, "create_command")

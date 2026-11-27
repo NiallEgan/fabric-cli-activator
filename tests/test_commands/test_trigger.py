@@ -17,6 +17,24 @@ from fabric_cli.core.fab_types import ItemType
 from fabric_cli.core.hiearchy.fab_hiearchy import Item, Tenant, Workspace
 from fabric_cli.core.fab_parser_setup import create_parser_and_subparsers
 
+_REAL_READ_BACK = fab_trigger._read_back_created_trigger
+_REAL_KQL_CHECK = fab_trigger._validate_kql_query_against_source
+
+
+@pytest.fixture(autouse=True)
+def _offline_create_checks(monkeypatch):
+    """Keep create tests offline: no persisted readback or KQL schema calls."""
+    monkeypatch.setattr(
+        fab_trigger,
+        "_read_back_created_trigger",
+        lambda args, target, source, rule_id, submitted: submitted,
+    )
+    monkeypatch.setattr(
+        fab_trigger,
+        "_validate_kql_query_against_source",
+        lambda *args, **kwargs: None,
+    )
+
 
 def _workspace() -> Workspace:
     return Workspace(
@@ -834,13 +852,14 @@ def test_fabric_path_keeps_escaped_slash_in_name():
     assert args.path == r"Ops\/Production.Workspace"
 
 
-def test_trigger_create_help_neutrally_mentions_source_schema(capsys):
+def test_trigger_create_help_describes_validation_and_dry_run(capsys):
     parser, _ = create_parser_and_subparsers()
     with pytest.raises(SystemExit) as exc:
         parser.parse_args(["trigger", "create", "--help"])
     assert exc.value.code == 0
-    help_text = capsys.readouterr().out
-    assert "source table's columns" in help_text
+    help_text = " ".join(capsys.readouterr().out.split())
+    assert "table schema on a bad column" in help_text
+    assert "--dry-run" in help_text
     assert "definition.parts" not in help_text
 
 
@@ -1926,3 +1945,589 @@ def test_eventstream_delete_rejects_destination_for_different_activator(monkeypa
 
     with pytest.raises(FabricCLIError, match="does not target the selected Activator"):
         fab_trigger._remove_eventstream_destination(Namespace(), match)
+
+
+# --- Per-object rules, client validation, dry run, readback, and KQL checks ---
+
+
+def _ref(kind: str, entity_id: str) -> dict:
+    return {
+        "name": "event" if kind == "EventReference" else "attribute",
+        "type": "complex",
+        "kind": kind,
+        "arguments": [{"name": "entityId", "type": "string", "value": entity_id}],
+    }
+
+
+def _per_object_entities(headline_attribute: str = "attr") -> list[dict]:
+    """Per-furnace NoHeartbeat rule: Rule -> SplitEvent -> $sourceEvent."""
+
+    def view(entity_id, name, kind, instance=None, parent=True):
+        payload = {"name": name, "definition": {"type": kind}}
+        if instance is not None:
+            payload["definition"]["instance"] = instance
+        if parent:
+            payload["parentObject"] = {"targetUniqueIdentifier": "object"}
+        return {
+            "uniqueIdentifier": entity_id,
+            "type": "timeSeriesView-v1",
+            "payload": payload,
+        }
+
+    return [
+        view("object", "Furnace", "Object", parent=False),
+        view(
+            "identity",
+            "FurnaceId",
+            "Attribute",
+            {"templateId": "IdentityPartAttribute", "steps": []},
+        ),
+        view(
+            "split",
+            "Readings per furnace",
+            "Event",
+            {
+                "templateId": "SplitEvent",
+                "steps": [
+                    {
+                        "name": "SplitEventStep",
+                        "rows": [
+                            {
+                                "name": "EventSelector",
+                                "kind": "Event",
+                                "arguments": [_ref("EventReference", "$sourceEvent")],
+                            },
+                            {
+                                "name": "FieldIdMapping",
+                                "kind": "FieldIdMapping",
+                                "arguments": [
+                                    {
+                                        "name": "fieldName",
+                                        "type": "string",
+                                        "value": "FurnaceId",
+                                    },
+                                    _ref("AttributeReference", "identity"),
+                                ],
+                            },
+                        ],
+                    }
+                ],
+            },
+        ),
+        view(
+            "attr",
+            "Furnace ID for notification",
+            "Attribute",
+            {
+                "templateId": "BasicEventAttribute",
+                "steps": [
+                    {
+                        "name": "EventSelectStep",
+                        "rows": [
+                            {
+                                "name": "EventSelector",
+                                "kind": "Event",
+                                "arguments": [_ref("EventReference", "split")],
+                            },
+                            {
+                                "name": "EventFieldSelector",
+                                "kind": "EventField",
+                                "arguments": [
+                                    {
+                                        "name": "fieldName",
+                                        "type": "string",
+                                        "value": "FurnaceId",
+                                    }
+                                ],
+                            },
+                        ],
+                    }
+                ],
+            },
+        ),
+        view(
+            "rule",
+            "Furnace stopped sending",
+            "Rule",
+            {
+                "templateId": "EventTrigger",
+                "steps": [
+                    {
+                        "name": "FieldsDefaultsStep",
+                        "rows": [
+                            {
+                                "name": "EventSelector",
+                                "kind": "Event",
+                                "arguments": [_ref("EventReference", "split")],
+                            }
+                        ],
+                    },
+                    {
+                        "name": "EventDetectStep",
+                        "rows": [
+                            {
+                                "name": "NoHeartbeat",
+                                "kind": "NoHeartbeat",
+                                "arguments": [
+                                    {
+                                        "name": "duration",
+                                        "type": "timeSpan",
+                                        "value": 600000,
+                                    }
+                                ],
+                            }
+                        ],
+                    },
+                    {
+                        "name": "ActStep",
+                        "rows": [
+                            {
+                                "name": "EmailBinding",
+                                "kind": "EmailMessage",
+                                "arguments": [
+                                    {
+                                        "name": "sentTo",
+                                        "type": "array",
+                                        "values": [
+                                            {
+                                                "type": "string",
+                                                "value": "ops@contoso.com",
+                                            }
+                                        ],
+                                    },
+                                    {
+                                        "name": "headline",
+                                        "type": "array",
+                                        "values": [
+                                            {"type": "string", "value": "Furnace "},
+                                            {
+                                                "type": "complex",
+                                                "kind": "AttributeReference",
+                                                "arguments": [
+                                                    {
+                                                        "name": "entityId",
+                                                        "type": "string",
+                                                        "value": headline_attribute,
+                                                    }
+                                                ],
+                                            },
+                                            {"type": "string", "value": " stopped"},
+                                        ],
+                                    },
+                                ],
+                            }
+                        ],
+                    },
+                ],
+            },
+        ),
+    ]
+
+
+def _kql_create_args(entities: list[dict], **overrides) -> Namespace:
+    values = dict(
+        path="Operations.Workspace/Telemetry.KQLDatabase",
+        output_format="json",
+        entities_json=json.dumps(entities),
+        event_types=None,
+        event_group_type="Microsoft.Fabric.WorkspaceEvents",
+        query="FurnaceReadings | project Timestamp, FurnaceId",
+        interval=60,
+        query_parameters_json=None,
+        time_field="Timestamp",
+        ingestion_delay=None,
+        snapshot=False,
+        stopped=False,
+        activator=None,
+        dry_run=False,
+    )
+    values.update(overrides)
+    return Namespace(**values)
+
+
+def _patch_kql_create(monkeypatch) -> tuple[Item, dict]:
+    workspace = _workspace()
+    kql_database = Item(
+        "Telemetry",
+        "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+        workspace,
+        str(ItemType.KQL_DATABASE),
+    )
+    target = Item(
+        "Alerts",
+        "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+        workspace,
+        str(ItemType.REFLEX),
+    )
+    calls: dict = {"writes": 0, "creates": 0}
+    monkeypatch.setattr(fab_trigger, "_resolve_source", lambda path: kql_database)
+    monkeypatch.setattr(
+        fab_trigger, "_resolve_or_create_destination", lambda *a, **k: (target, True)
+    )
+
+    def create_activator(args, item):
+        calls["creates"] += 1
+        return target
+
+    def write(args, item, parts, entities):
+        calls["writes"] += 1
+        calls["entities"] = entities
+
+    monkeypatch.setattr(fab_trigger, "_create_activator_item", create_activator)
+    monkeypatch.setattr(fab_trigger, "_write_entities", write)
+    monkeypatch.setattr(
+        fab_trigger.fab_ui,
+        "print_output_format",
+        lambda *args, **kwargs: calls.update(output=kwargs),
+    )
+    return kql_database, calls
+
+
+def test_create_accepts_source_event_reached_through_split_chain(monkeypatch):
+    _, calls = _patch_kql_create(monkeypatch)
+
+    fab_trigger.create_command.__wrapped__.__wrapped__(
+        _kql_create_args(_per_object_entities())
+    )
+
+    entities = {entity["uniqueIdentifier"]: entity for entity in calls["entities"]}
+    source_event = next(
+        entity
+        for entity in calls["entities"]
+        if fab_trigger._is_source_event_entity(entity)
+    )
+    assert fab_trigger._has_reference(
+        entities["split"], "EventReference", source_event["uniqueIdentifier"]
+    )
+    assert not fab_trigger._contains_value(calls["entities"], "$sourceEvent")
+    data = calls["output"]["data"]
+    assert data["id"] == "rule" and data["state"] == "Running"
+    assert data["summary"]["split"] == [
+        {"event": "Readings per furnace", "fields": ["FurnaceId"], "object": "Furnace"}
+    ]
+    assert data["summary"]["condition"] == ["NoHeartbeat(duration=10m)"]
+    assert data["summary"]["actions"][0]["headline"] == (
+        "Furnace {Furnace ID for notification} stopped"
+    )
+
+
+@pytest.mark.parametrize(
+    "mutate, expected",
+    [
+        (
+            lambda entities: entities[2]["payload"]["definition"]["instance"]["steps"][
+                0
+            ]["rows"][0]["arguments"][0]["arguments"][0].update(value="split"),
+            "No supplied entity references '$sourceEvent'",
+        ),
+        (
+            lambda entities: entities[4]["payload"]["definition"]["instance"]["steps"][
+                0
+            ]["rows"][0]["arguments"][0]["arguments"][0].update(value="object"),
+            "an EventReference must target an Event entity",
+        ),
+        (
+            lambda entities: entities[3]["payload"]["definition"]["instance"]["steps"][
+                0
+            ]["rows"][0]["arguments"][0]["arguments"][0].update(value="missing-id"),
+            "references 'missing-id' via EventReference, but no supplied entity has that ID",
+        ),
+        (
+            lambda entities: entities[4]["payload"]["definition"]["instance"]["steps"][
+                2
+            ]["rows"][0]["arguments"][0].update(values=[]),
+            "EmailMessage needs at least one sentTo recipient",
+        ),
+        (
+            lambda entities: entities[1]["payload"].pop("name"),
+            "is missing payload.name",
+        ),
+    ],
+)
+def test_create_client_validation_names_the_fix(monkeypatch, mutate, expected):
+    _, calls = _patch_kql_create(monkeypatch)
+    entities = _per_object_entities()
+    mutate(entities)
+
+    with pytest.raises(FabricCLIError) as exc:
+        fab_trigger.create_command.__wrapped__.__wrapped__(_kql_create_args(entities))
+
+    assert expected in exc.value.message
+    assert calls["writes"] == 0 and calls["creates"] == 0
+
+
+def test_create_rejects_rule_that_does_not_reach_source_event():
+    entities = _per_object_entities()
+    entities[4]["payload"]["definition"]["instance"]["steps"][0]["rows"][0][
+        "arguments"
+    ][0]["arguments"][0]["value"] = "attr"
+    entities[4]["payload"]["definition"]["instance"]["steps"][0]["rows"][0][
+        "arguments"
+    ][0]["kind"] = "AttributeReference"
+    entities[3]["payload"]["definition"]["instance"]["steps"][0]["rows"][0][
+        "arguments"
+    ][0]["arguments"][0]["value"] = "identity"
+    entities[3]["payload"]["definition"]["instance"]["steps"][0]["rows"][0][
+        "arguments"
+    ][0]["kind"] = "AttributeReference"
+
+    with pytest.raises(FabricCLIError) as exc:
+        fab_trigger._require_source_event_placeholder(entities)
+
+    assert "does not reach '$sourceEvent'" in exc.value.message
+
+
+def test_create_rejects_action_binding_to_split_identity(monkeypatch):
+    _patch_kql_create(monkeypatch)
+
+    with pytest.raises(FabricCLIError) as exc:
+        fab_trigger.create_command.__wrapped__.__wrapped__(
+            _kql_create_args(_per_object_entities(headline_attribute="identity"))
+        )
+
+    assert "action field 'headline' binds 'FurnaceId' (identity)" in exc.value.message
+    assert "EventReference to 'split'" in exc.value.message
+    assert "fieldName 'FurnaceId'" in exc.value.message
+
+
+def test_create_dry_run_writes_nothing_and_reports_summary(monkeypatch):
+    _, calls = _patch_kql_create(monkeypatch)
+    monkeypatch.setattr(
+        fab_trigger,
+        "_validate_kql_query_against_source",
+        lambda *args, **kwargs: {
+            "method": "query",
+            "columns": [{"name": "Timestamp", "type": "datetime"}],
+        },
+    )
+
+    fab_trigger.create_command.__wrapped__.__wrapped__(
+        _kql_create_args(_per_object_entities(), dry_run=True, output_format="text")
+    )
+
+    assert calls["writes"] == 0 and calls["creates"] == 0
+    message = calls["output"]["message"]
+    assert message.startswith("Dry run: trigger 'Furnace stopped sending' (ID rule)")
+    assert "  Split:     FurnaceId (object 'Furnace')" in message
+    assert "  Condition: NoHeartbeat(duration=10m)" in message
+    assert "  Columns:   Timestamp:datetime" in message
+    assert calls["output"]["data"] is None
+
+
+def test_read_back_returns_verified_details_or_warns(monkeypatch):
+    workspace, entities, match = _generated_entities()
+    persisted = fab_trigger.decode_instances(fab_trigger.encode_instances(entities))
+    monkeypatch.setattr(
+        fab_trigger, "_load_entities", lambda args, item: (persisted, [])
+    )
+    details = _REAL_READ_BACK(
+        Namespace(),
+        match["activator"],
+        workspace,
+        match["rule"]["uniqueIdentifier"],
+        {},
+    )
+    assert details["verified"] is True
+    assert details["id"] == match["rule"]["uniqueIdentifier"]
+    assert details["summary"]["state"] == "Running"
+
+    def fail(args, item):
+        raise FabricCLIError("boom", fab_constant.ERROR_NOT_FOUND)
+
+    warnings = []
+    monkeypatch.setattr(fab_trigger, "_load_entities", fail)
+    monkeypatch.setattr(fab_trigger.fab_ui, "print_warning", warnings.append)
+    fallback = _REAL_READ_BACK(
+        Namespace(), match["activator"], workspace, "rule", {"id": "rule"}
+    )
+    assert fallback == {"id": "rule", "verified": False}
+    assert "could not be read back: boom" in warnings[0]
+
+
+def test_powerbi_metric_definition_names_missing_fields():
+    workspace = _workspace()
+    report = Item(
+        "Revenue",
+        "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+        workspace,
+        str(ItemType.REPORT),
+    )
+    dataset_id = "ffffffff-ffff-4fff-8fff-ffffffffffff"
+    args = Namespace(
+        powerbi_query_json=json.dumps({"provider": {"datasetId": dataset_id}}),
+        metric_definition_json=json.dumps(
+            {"type": "DatasetMetric", "definition": {"datasetId": dataset_id}}
+        ),
+        dataset_id=dataset_id,
+        page_id="page",
+        visual_id="visual",
+        measure_name="Total",
+        interval=300,
+        dimension_value=None,
+        time_axis_filter_template=None,
+        ingestion_delay=None,
+    )
+
+    with pytest.raises(FabricCLIError) as exc:
+        fab_trigger._validate_powerbi_source_settings(args, report)
+
+    assert exc.value.message.startswith(
+        "--metric-definition is missing required field(s): name, definition.aggregation."
+    )
+
+
+class _KustoResponse:
+    def __init__(self, status_code: int, body: dict):
+        self.status_code = status_code
+        self._body = body
+        self.text = json.dumps(body)
+
+    def json(self):
+        return self._body
+
+
+def _kusto_table(columns: list[str], rows: list[list]) -> dict:
+    return {
+        "Tables": [
+            {"Columns": [{"ColumnName": name} for name in columns], "Rows": rows}
+        ]
+    }
+
+
+def _kql_database() -> Item:
+    return Item(
+        "Plant",
+        "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+        _workspace(),
+        str(ItemType.KQL_DATABASE),
+    )
+
+
+def test_kql_query_error_returns_table_schema(monkeypatch):
+    def request(uri, token, database, csl, management=False, parameters=None):
+        if management:
+            return _KustoResponse(
+                200,
+                _kusto_table(
+                    ["TableName", "Schema"],
+                    [
+                        ["FurnaceReadings", "Timestamp:datetime,FurnaceId:string"],
+                        ["Other", "A:string"],
+                    ],
+                ),
+            )
+        assert parameters == {"startTime": "s", "endTime": "e"}
+        return _KustoResponse(
+            400,
+            {
+                "error": {
+                    "@message": "Semantic error: 'project' operator: Failed to resolve "
+                    "scalar expression named 'Temp'"
+                }
+            },
+        )
+
+    monkeypatch.setattr(fab_trigger, "_kusto_request", request)
+    settings = {
+        "query": "FurnaceReadings | project Temp",
+        "query_parameters": [
+            {"name": "startTime", "type": "DURATION_START", "value": "s"},
+            {"name": "endTime", "type": "DURATION_END", "value": "e"},
+        ],
+        "time_field": "Timestamp",
+    }
+
+    with pytest.raises(FabricCLIError) as exc:
+        fab_trigger._validate_kql_with_kusto(
+            _kql_database(), "https://q", "t", settings, []
+        )
+
+    assert exc.value.message == (
+        "The KQL query failed validation against '/Operations.Workspace/Plant.KQLDatabase': "
+        "'project' operator: Failed to resolve scalar expression named 'Temp'\n"
+        "Table schema: FurnaceReadings(Timestamp:datetime, FurnaceId:string)"
+    )
+
+
+@pytest.mark.parametrize(
+    "time_field, fields, expected",
+    [
+        (
+            "Timestamp",
+            [("FurnaceID", "Split")],
+            "Field 'FurnaceID' used by entity 'Split'",
+        ),
+        ("Missing", [], "--time-field 'Missing' is not a column"),
+        ("FurnaceId", [], "--time-field 'FurnaceId' is a string column"),
+    ],
+)
+def test_kql_output_columns_check_time_field_and_entity_fields(
+    monkeypatch, time_field, fields, expected
+):
+    monkeypatch.setattr(
+        fab_trigger,
+        "_kusto_request",
+        lambda *args, **kwargs: _KustoResponse(
+            200,
+            _kusto_table(
+                ["ColumnName", "ColumnType"],
+                [["Timestamp", "datetime"], ["FurnaceId", "string"]],
+            ),
+        ),
+    )
+    settings = {"query": "T", "query_parameters": [], "time_field": time_field}
+
+    with pytest.raises(FabricCLIError) as exc:
+        fab_trigger._validate_kql_with_kusto(
+            _kql_database(), "https://q", "t", settings, fields
+        )
+
+    assert expected in exc.value.message
+
+
+def test_kql_static_check_parses_schema_and_tracks_projection():
+    tables = fab_trigger._parse_database_schema(
+        ".create-merge table FurnaceReadings (Timestamp:datetime, FurnaceId:string, "
+        "TemperatureC:real) \n.create table ['Other'] (A:string)"
+    )
+    assert tables == {
+        "FurnaceReadings": [
+            "Timestamp:datetime",
+            "FurnaceId:string",
+            "TemperatureC:real",
+        ],
+        "Other": ["A:string"],
+    }
+    columns = {"Timestamp": "datetime", "FurnaceId": "string", "TemperatureC": "real"}
+    assert fab_trigger._static_kql_output_columns(
+        "declare query_parameters(s:datetime, e:datetime);\nFurnaceReadings "
+        "| where Timestamp between (s .. e) | project Timestamp, Id = FurnaceId",
+        columns,
+        "schema",
+    ) == {"Timestamp": "datetime", "Id": "unknown"}
+    with pytest.raises(FabricCLIError) as exc:
+        fab_trigger._static_kql_output_columns(
+            "FurnaceReadings | project Timestamp, Temp", columns, "FurnaceReadings(...)"
+        )
+    assert "projects column 'Temp'" in exc.value.message
+    assert "Table schema: FurnaceReadings(...)" in exc.value.message
+    assert (
+        fab_trigger._static_kql_output_columns(
+            "FurnaceReadings | summarize count() by FurnaceId", columns, ""
+        )
+        is None
+    )
+
+
+def test_kql_validation_is_skipped_with_warning_when_unavailable(monkeypatch):
+    warnings = []
+    monkeypatch.setattr(fab_trigger.fab_ui, "print_warning", warnings.append)
+
+    def unavailable(item):
+        raise fab_trigger._KqlValidationUnavailable(
+            "the database has no queryServiceUri"
+        )
+
+    monkeypatch.setattr(fab_trigger, "_kql_database_properties", unavailable)
+    assert _REAL_KQL_CHECK(_kql_database(), {}, []) is None
+    assert "Skipped the KQL query check" in warnings[0]

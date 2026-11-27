@@ -14,7 +14,12 @@ from typing import Any
 
 from fabric_cli.client import fab_api_item as item_api
 from fabric_cli.client import fab_api_workspace as workspace_api
-from fabric_cli.core import fab_constant, fab_handle_context, fab_state_config
+from fabric_cli.core import (
+    fab_constant,
+    fab_handle_context,
+    fab_logger,
+    fab_state_config,
+)
 from fabric_cli.core.fab_auth import FabAuth
 from fabric_cli.core.fab_decorators import handle_exceptions, set_command_context
 from fabric_cli.core.fab_exceptions import FabricCLIError
@@ -159,7 +164,9 @@ def create_command(args: Namespace) -> None:
         )
         raise _invalid_input(message)
 
-    input_entities = _parse_entities_json(args.entities_json, "create")
+    input_entities = decode_instances(
+        _parse_entities_json(args.entities_json, "create")
+    )
     rules = [entity for entity in input_entities if _is_rule_entity(entity)]
     if len(rules) != 1:
         raise _invalid_input(
@@ -192,6 +199,7 @@ def create_command(args: Namespace) -> None:
         )
 
     _require_source_event_placeholder(input_entities)
+    dry_run = bool(getattr(args, "dry_run", False))
     target, is_new = _resolve_or_create_destination(
         args, source_workspace, rule_name, existing=False
     )
@@ -199,6 +207,13 @@ def create_command(args: Namespace) -> None:
     parts: list[dict[str, Any]] = []
     if not is_new:
         existing_entities, parts = _load_entities(args, target)
+    _validate_trigger_entities(input_entities, existing_entities)
+    query_validation: dict[str, Any] | None = None
+    if kql_settings is not None:
+        assert isinstance(source, Item)
+        query_validation = _validate_kql_query_against_source(
+            source, kql_settings, _entity_field_references(input_entities)
+        )
     occupied_ids = {
         entity["uniqueIdentifier"]
         for entity in existing_entities
@@ -216,51 +231,63 @@ def create_command(args: Namespace) -> None:
     eventstream_destination: tuple[str, str] | None = None
     source_event_id: str | None = None
     if isinstance(source, Item) and source.item_type == ItemType.EVENTSTREAM:
-        if is_new:
-            target = _create_activator_item(args, target)
-        try:
-            (
-                existing_entities,
-                parts,
-                eventstream_source,
-                source_event,
-                destination_name,
-                destination_id,
-            ) = _provision_eventstream_source(
-                args,
-                source,
-                target,
-                eventstream_stream,
-                existing_entities,
+        if dry_run:
+            topology, _ = _load_eventstream_definition(args, source)
+            _select_eventstream_stream(topology, eventstream_stream)
+            new_entities = _build_containerized_source_entities(
+                input_entities,
+                source_type="eventstreamSource-v1",
+                source_payload={"metadata": {"eventstreamArtifactId": source.id}},
+                container_type="eventstreams",
+                should_run=not args.stopped,
+                occupied_ids=occupied_ids.union(input_ids),
             )
-        except FabricCLIError as ex:
+        else:
             if is_new:
+                target = _create_activator_item(args, target)
+            try:
+                (
+                    existing_entities,
+                    parts,
+                    eventstream_source,
+                    source_event,
+                    destination_name,
+                    destination_id,
+                ) = _provision_eventstream_source(
+                    args,
+                    source,
+                    target,
+                    eventstream_stream,
+                    existing_entities,
+                )
+            except FabricCLIError as ex:
+                if is_new:
+                    raise FabricCLIError(
+                        f"Activator '{target.path}' (ID {target.id}) was created, but "
+                        f"Eventstream source provisioning failed: {ex.message}",
+                        ex.status_code,
+                    ) from ex
+                raise
+            eventstream_destination = (destination_name, destination_id)
+            source_event_id = source_event["uniqueIdentifier"]
+            service_ids = {
+                eventstream_source["uniqueIdentifier"],
+                source_event["uniqueIdentifier"],
+            }
+            source_collision = service_ids.intersection(input_ids)
+            if source_collision:
                 raise FabricCLIError(
-                    f"Activator '{target.path}' (ID {target.id}) was created, but "
-                    f"Eventstream source provisioning failed: {ex.message}",
-                    ex.status_code,
-                ) from ex
-            raise
-        eventstream_destination = (destination_name, destination_id)
-        source_event_id = source_event["uniqueIdentifier"]
-        service_ids = {
-            eventstream_source["uniqueIdentifier"],
-            source_event["uniqueIdentifier"],
-        }
-        source_collision = service_ids.intersection(input_ids)
-        if source_collision:
-            raise FabricCLIError(
-                f"Eventstream destination '{destination_name}' (ID {destination_id}) "
-                "was provisioned, but its generated source entity ID collides with "
-                "a caller-supplied trigger entity ID: "
-                + ", ".join(sorted(source_collision)),
-                fab_constant.ERROR_INVALID_INPUT,
+                    f"Eventstream destination '{destination_name}' (ID {destination_id}) "
+                    "was provisioned, but its generated source entity ID collides with "
+                    "a caller-supplied trigger entity ID: "
+                    + ", ".join(sorted(source_collision)),
+                    fab_constant.ERROR_INVALID_INPUT,
+                )
+            new_entities = _build_eventstream_rule_entities(
+                input_entities,
+                source_event_id=source_event_id,
+                should_run=not args.stopped,
             )
-        new_entities = _build_eventstream_rule_entities(
-            input_entities,
-            source_event_id=source_event_id,
-            should_run=not args.stopped,
-        )
     elif isinstance(source, Workspace):
         assert event_types is not None and tenant_id is not None
         new_entities = _build_workspace_event_entities(
@@ -303,6 +330,15 @@ def create_command(args: Namespace) -> None:
         raise _invalid_input(
             "The trigger definition does not contain exactly one rule connected to the source."
         )
+    if dry_run:
+        details = _trigger_details(created_matches[0])
+        details["dryRun"] = True
+        if is_new:
+            details["activator"]["new"] = True
+        if query_validation is not None:
+            details["queryColumns"] = query_validation["columns"]
+        _print_write_result(args, "Validated", source, details, include_summary=True)
+        return
     if is_new and not (
         isinstance(source, Item) and source.item_type == ItemType.EVENTSTREAM
     ):
@@ -327,7 +363,42 @@ def create_command(args: Namespace) -> None:
             ) from ex
         raise
 
-    _print_write_result(args, "Created", source, details)
+    details = _read_back_created_trigger(
+        args, target, source, created_rule["uniqueIdentifier"], details
+    )
+    if query_validation is not None:
+        details["queryColumns"] = query_validation["columns"]
+    _print_write_result(args, "Created", source, details, include_summary=True)
+
+
+def _read_back_created_trigger(
+    args: Namespace,
+    target: Item,
+    source: FabricElement,
+    rule_id: str,
+    submitted: dict[str, Any],
+) -> dict[str, Any]:
+    """Return details from the persisted definition, or the submitted ones if unreadable."""
+    try:
+        entities, parts = _load_entities(args, target)
+    except FabricCLIError as ex:
+        fab_ui.print_warning(
+            f"The trigger was written, but its definition could not be read back: "
+            f"{ex.message}"
+        )
+        return {**submitted, "verified": False}
+    matches = [
+        match
+        for match in _find_triggers_in_definition(target, entities, parts, source)
+        if match["rule"]["uniqueIdentifier"] == rule_id
+    ]
+    if len(matches) != 1:
+        raise FabricCLIError(
+            f"The definition update for Activator '{target.path}' completed, but "
+            f"trigger '{rule_id}' was not found connected to its source on read back.",
+            fab_constant.ERROR_OPERATION_FAILED,
+        )
+    return {**_trigger_details(matches[0]), "verified": True}
 
 
 @handle_exceptions()
@@ -1981,22 +2052,210 @@ def _trigger_details(match: dict[str, Any]) -> dict[str, Any]:
         "sourceSettings": copy.deepcopy(_entity_payload(match["source"])),
         "sourceId": match["source"]["uniqueIdentifier"],
         "sourceEventId": source_event_id,
+        "summary": _render_trigger_summary(match),
         "entities": entities,
     }
 
 
+def _render_trigger_summary(match: dict[str, Any]) -> dict[str, Any]:
+    """Compact, human-readable view of a trigger's split, condition and actions."""
+    entities = match.get("entities") or []
+    by_id = {
+        entity["uniqueIdentifier"]: entity
+        for entity in entities
+        if isinstance(entity.get("uniqueIdentifier"), str)
+    }
+    rule = match["rule"]
+    related = _transitive_reference_ids(rule, by_id)
+    splits = []
+    for entity_id in sorted(related):
+        entity = by_id[entity_id]
+        instance = _entity_definition(entity).get("instance")
+        if not isinstance(instance, dict) or instance.get("templateId") != "SplitEvent":
+            continue
+        fields = [
+            argument.get("value")
+            for row in _walk_dicts(instance)
+            if row.get("kind") == "FieldIdMapping"
+            for argument in row.get("arguments") or []
+            if isinstance(argument, dict) and argument.get("name") == "fieldName"
+        ]
+        parent = _entity_payload(entity).get("parentObject")
+        object_entity = (
+            by_id.get(parent.get("targetUniqueIdentifier"))
+            if isinstance(parent, dict)
+            else None
+        )
+        splits.append(
+            {
+                "event": _entity_payload(entity).get("name"),
+                "fields": fields,
+                "object": (
+                    _entity_payload(object_entity).get("name")
+                    if object_entity
+                    else None
+                ),
+            }
+        )
+    instance = _entity_definition(rule).get("instance")
+    steps = instance.get("steps") if isinstance(instance, dict) else None
+    condition: list[str] = []
+    actions: list[dict[str, Any]] = []
+    for step in steps if isinstance(steps, list) else []:
+        if not isinstance(step, dict):
+            continue
+        for row in step.get("rows") or []:
+            if not isinstance(row, dict) or row.get("kind") in {"Event"}:
+                continue
+            arguments = [
+                argument
+                for argument in row.get("arguments") or []
+                if isinstance(argument, dict)
+            ]
+            if step.get("name") == "ActStep" or row.get("kind") in _ACTION_ROW_KINDS:
+                action: dict[str, Any] = {"kind": row.get("kind")}
+                for argument in arguments:
+                    rendered = _render_argument(argument, by_id)
+                    if rendered not in ("", None):
+                        action[str(argument.get("name"))] = rendered
+                actions.append(action)
+            else:
+                rendered_arguments = ", ".join(
+                    f"{argument.get('name')}={_render_argument(argument, by_id)}"
+                    for argument in arguments
+                )
+                condition.append(
+                    f"{row.get('kind') or row.get('name')}"
+                    + (f"({rendered_arguments})" if rendered_arguments else "")
+                )
+    settings = _entity_definition(rule).get("settings")
+    return {
+        "split": splits,
+        "condition": condition,
+        "actions": actions,
+        "state": (
+            "Running"
+            if isinstance(settings, dict) and settings.get("shouldRun")
+            else "Stopped"
+        ),
+    }
+
+
+def _render_argument(argument: dict[str, Any], by_id: dict[str, Any]) -> Any:
+    if argument.get("kind") in _REFERENCE_TARGET_TYPES or argument.get("kind") in {
+        "SourceReference"
+    }:
+        target_id = next(
+            (
+                child.get("value")
+                for child in _walk_dicts(argument.get("arguments"))
+                if child.get("name") == "entityId"
+            ),
+            None,
+        )
+        target = by_id.get(target_id) if isinstance(target_id, str) else None
+        return "{" + str(_entity_payload(target or {}).get("name") or target_id) + "}"
+    if isinstance(argument.get("values"), list):
+        parts = [
+            _render_argument(value, by_id)
+            for value in argument["values"]
+            if isinstance(value, dict)
+        ]
+        if argument.get("name") in {"sentTo", "copyTo", "bCCTo", "recipients"}:
+            return ", ".join(str(part) for part in parts)
+        return "".join(str(part) for part in parts)
+    if isinstance(argument.get("arguments"), list):
+        return ", ".join(
+            f"{child.get('name')}={_render_argument(child, by_id)}"
+            for child in argument["arguments"]
+            if isinstance(child, dict)
+        )
+    value = argument.get("value")
+    if argument.get("type") == "timeSpan" and isinstance(value, int):
+        return _format_duration_ms(value)
+    return value
+
+
+def _format_duration_ms(value: int) -> str:
+    for unit, size in (("d", 86_400_000), ("h", 3_600_000), ("m", 60_000), ("s", 1000)):
+        if value and value % size == 0:
+            return f"{value // size}{unit}"
+    return f"{value}ms"
+
+
+def _summary_lines(details: dict[str, Any]) -> list[str]:
+    summary = details.get("summary") or {}
+    settings = details.get("sourceSettings") or {}
+    activator = details.get("activator") or {}
+    lines = [
+        f"  Activator: {activator.get('path')}"
+        + (f" (ID {activator.get('id')})" if activator.get("id") else " (new)")
+    ]
+    source = [str(details.get("sourceType"))]
+    run_settings = settings.get("runSettings")
+    if isinstance(run_settings, dict) and run_settings.get(
+        "executionIntervalInSeconds"
+    ):
+        source.append(f"every {run_settings['executionIntervalInSeconds']}s")
+    event_time = settings.get("eventTimeSettings")
+    if isinstance(event_time, dict) and event_time.get("timeFieldName"):
+        source.append(f"time field {event_time['timeFieldName']}")
+    lines.append("  Source:    " + ", ".join(source))
+    columns = details.get("queryColumns")
+    if columns:
+        lines.append(
+            "  Columns:   "
+            + ", ".join(f"{column['name']}:{column['type']}" for column in columns)
+        )
+    for split in summary.get("split") or []:
+        lines.append(
+            f"  Split:     {', '.join(str(field) for field in split.get('fields') or [])}"
+            + (f" (object '{split['object']}')" if split.get("object") else "")
+        )
+    if summary.get("condition"):
+        lines.append("  Condition: " + "; ".join(summary["condition"]))
+    for action in summary.get("actions") or []:
+        rendered = "; ".join(
+            f'{key} "{value}"' if key in {"subject", "headline"} else f"{key} {value}"
+            for key, value in action.items()
+            if key in {"sentTo", "subject", "headline", "recipients"}
+        )
+        lines.append(
+            f"  Action:    {action.get('kind')}" + (f": {rendered}" if rendered else "")
+        )
+    verified = details.get("verified")
+    lines.append(
+        f"  State:     {details.get('state')}"
+        + (" (verified from persisted definition)" if verified else "")
+    )
+    return lines
+
+
 def _print_write_result(
-    args: Namespace, verb: str, source: FabricElement, details: dict[str, Any]
+    args: Namespace,
+    verb: str,
+    source: FabricElement,
+    details: dict[str, Any],
+    include_summary: bool = False,
 ) -> None:
     output_format = getattr(args, "output_format", None) or fab_state_config.get_config(
         fab_constant.FAB_OUTPUT_FORMAT
     )
-    fab_ui.print_output_format(
-        args,
-        message=(
+    if details.get("dryRun"):
+        message = (
+            f"Dry run: trigger '{details['name']}' (ID {details['id']}) on "
+            f"'{source.path}' is valid; nothing was created."
+        )
+    else:
+        message = (
             f"{verb} trigger '{details['name']}' (ID {details['id']}) "
             f"on '{source.path}' - {details['state'].lower()}."
-        ),
+        )
+    if include_summary and output_format != "json":
+        message = "\n".join([message, *_summary_lines(details)])
+    fab_ui.print_output_format(
+        args,
+        message=message,
         data=details if output_format == "json" else None,
     )
 
@@ -2198,14 +2457,51 @@ def _validate_powerbi_source_settings(args: Namespace, report: Item) -> dict[str
         )
     provider = query.get("provider")
     metric = provider.get("metric") if isinstance(provider, dict) else None
-    if (
-        not isinstance(provider, dict)
-        or provider.get("datasetId") != normalized_dataset_id
-        or not isinstance(metric, dict)
-        or metric != metric_definition
+    metric_definition_body = metric_definition.get("definition")
+    body = metric_definition_body if isinstance(metric_definition_body, dict) else {}
+    missing = [
+        field
+        for field, present in (
+            (
+                "name",
+                isinstance(metric_definition.get("name"), str)
+                and bool(metric_definition["name"].strip()),
+            ),
+            ("type", "type" in metric_definition),
+            ("definition", isinstance(metric_definition_body, dict)),
+            ("definition.datasetId", "datasetId" in body),
+            ("definition.aggregation", isinstance(body.get("aggregation"), dict)),
+        )
+        if not present
+    ]
+    if missing:
+        raise _invalid_input(
+            "--metric-definition is missing required field(s): "
+            + ", ".join(missing)
+            + '. Expected {"name": "<measure>", "type": "DatasetMetric", '
+            '"definition": {"datasetId": "<--dataset-id>", "aggregation": {...}, ...}}.'
+        )
+    if metric_definition.get("type") != "DatasetMetric":
+        raise _invalid_input(
+            f"--metric-definition type must be 'DatasetMetric', not "
+            f"'{metric_definition.get('type')}'."
+        )
+    if body.get("datasetId") != normalized_dataset_id:
+        raise _invalid_input(
+            f"--metric-definition definition.datasetId '{body.get('datasetId')}' "
+            f"must equal --dataset-id '{normalized_dataset_id}'."
+        )
+    if not isinstance(provider, dict) or provider.get("datasetId") != (
+        normalized_dataset_id
     ):
         raise _invalid_input(
-            "--powerbi-query provider.datasetId and provider.metric must match --dataset-id and --metric-definition."
+            "--powerbi-query provider.datasetId must equal --dataset-id "
+            f"'{normalized_dataset_id}'."
+        )
+    if not isinstance(metric, dict) or metric != metric_definition:
+        raise _invalid_input(
+            "--powerbi-query provider.metric must be identical to the "
+            "--metric-definition object."
         )
     if not any(
         isinstance(query.get(projection), list) and query[projection]
@@ -2218,18 +2514,6 @@ def _validate_powerbi_source_settings(args: Namespace, report: Item) -> dict[str
         raise _invalid_input(
             "--powerbi-query cannot include top in a persisted source query."
         )
-    metric_definition_body = metric_definition.get("definition")
-    if (
-        metric_definition.get("type") != "DatasetMetric"
-        or not isinstance(metric_definition.get("name"), str)
-        or not metric_definition["name"].strip()
-        or not isinstance(metric_definition_body, dict)
-        or metric_definition_body.get("datasetId") != normalized_dataset_id
-        or not isinstance(metric_definition_body.get("aggregation"), dict)
-    ):
-        raise _invalid_input(
-            "--metric-definition must be a DatasetMetric for --dataset-id."
-        )
 
     dimension_value = getattr(args, "dimension_value", None)
     if dimension_value is not None:
@@ -2239,9 +2523,7 @@ def _validate_powerbi_source_settings(args: Namespace, report: Item) -> dict[str
             raise _invalid_input(
                 "--dimension-value must appear in a Power BI query filter."
             )
-        if not _contains_filter_value(
-            metric_definition_body.get("filter"), dimension_value, "Value"
-        ):
+        if not _contains_filter_value(body.get("filter"), dimension_value, "Value"):
             raise _invalid_input(
                 "--dimension-value must appear in metricDefinition.definition.filter."
             )
@@ -2418,14 +2700,633 @@ def _validate_kql_time_axis(
         )
 
 
+_KUSTO_SCOPE = ["https://kusto.kusto.windows.net/.default"]
+_KQL_TABLE_DECLARATION = re.compile(
+    r"^\s*\.create(?:-merge)?\s+table\s+(\[['\"]?[^\]]+?['\"]?\]|[A-Za-z_][\w]*)\s*\((.*)\)",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+class _KqlValidationUnavailable(Exception):
+    pass
+
+
+def _validate_kql_query_against_source(
+    kql_database: Item,
+    kql_settings: dict[str, Any],
+    field_references: list[tuple[str, str]],
+) -> dict[str, Any] | None:
+    """Check the KQL query, --time-field, and entity fields against the database.
+
+    Compiles `<query> | getschema` through the database query endpoint when a Kusto
+    token is available; otherwise checks names against the database schema from the
+    item definition. Returns the query output columns, or None when no check ran.
+    """
+    try:
+        properties = _kql_database_properties(kql_database)
+        query_uri = properties.get("queryServiceUri")
+        if not isinstance(query_uri, str) or not query_uri:
+            raise _KqlValidationUnavailable("the database has no queryServiceUri")
+        try:
+            token = FabAuth().get_access_token(_KUSTO_SCOPE, interactive_renew=False)
+        except Exception as ex:  # Kusto scope may be unsupported for this identity.
+            token = None
+            fab_logger.log_debug(f"Kusto token unavailable: {ex}")
+        if token:
+            return _validate_kql_with_kusto(
+                kql_database, query_uri, token, kql_settings, field_references
+            )
+        return _validate_kql_with_definition(
+            kql_database, kql_settings, field_references
+        )
+    except _KqlValidationUnavailable as ex:
+        fab_ui.print_warning(
+            f"Skipped the KQL query check against '{kql_database.path}': {ex}."
+        )
+        return None
+
+
+def _kql_database_properties(kql_database: Item) -> dict[str, Any]:
+    request = Namespace(
+        ws_id=kql_database.workspace.id,
+        id=kql_database.id,
+        item_uri=format_mapping[ItemType.KQL_DATABASE],
+    )
+    try:
+        response = item_api.get_item(request, item_uri=True)
+    except FabricCLIError as ex:
+        raise _KqlValidationUnavailable(ex.message) from ex
+    properties = _response_object(response.text, "KQL Database").get("properties")
+    return properties if isinstance(properties, dict) else {}
+
+
+def _kusto_request(
+    query_uri: str,
+    token: str,
+    database_id: str,
+    csl: str,
+    management: bool = False,
+    parameters: dict[str, str] | None = None,
+) -> Any:
+    import requests
+
+    body: dict[str, Any] = {"db": database_id, "csl": csl}
+    if parameters:
+        body["properties"] = json.dumps({"Parameters": parameters})
+    try:
+        return requests.post(
+            f"{query_uri.rstrip('/')}/v1/rest/{'mgmt' if management else 'query'}",
+            json=body,
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+            },
+            timeout=60,
+        )
+    except requests.RequestException as ex:
+        raise _KqlValidationUnavailable(f"the query endpoint is unreachable ({ex})")
+
+
+def _kusto_rows(response: Any) -> list[dict[str, Any]]:
+    tables = response.json().get("Tables") or []
+    if not tables:
+        return []
+    columns = [column.get("ColumnName") for column in tables[0].get("Columns", [])]
+    return [dict(zip(columns, row)) for row in tables[0].get("Rows", [])]
+
+
+def _kusto_error_message(response: Any) -> str:
+    try:
+        error = response.json().get("error", {})
+    except ValueError:
+        return response.text[:500]
+    message = error.get("@message") or error.get("message") or response.text[:500]
+    message = str(message).split(" Error details:")[0].strip()
+    return re.sub(r"^Semantic error:\s*", "", message)
+
+
+def _validate_kql_with_kusto(
+    kql_database: Item,
+    query_uri: str,
+    token: str,
+    kql_settings: dict[str, Any],
+    field_references: list[tuple[str, str]],
+) -> dict[str, Any]:
+    assert kql_database.id is not None
+    query = kql_settings["query"].rstrip().rstrip(";")
+    parameter_values = {
+        parameter["name"]: parameter["value"]
+        for parameter in kql_settings["query_parameters"]
+    }
+    csl = query + "\n| getschema"
+    response = _kusto_request(
+        query_uri, token, kql_database.id, csl, parameters=parameter_values
+    )
+    if response.status_code in (401, 403):
+        return _validate_kql_with_definition(
+            kql_database, kql_settings, field_references
+        )
+    if response.status_code == 400:
+        schema = _kusto_table_schema(query_uri, token, kql_database.id, query)
+        raise _invalid_input(
+            f"The KQL query failed validation against '{kql_database.path}': "
+            f"{_kusto_error_message(response)}"
+            + (f"\nTable schema: {schema}" if schema else "")
+        )
+    if response.status_code != 200:
+        raise _KqlValidationUnavailable(
+            f"the query endpoint returned HTTP {response.status_code}"
+        )
+    columns = {
+        str(row.get("ColumnName")): str(row.get("ColumnType"))
+        for row in _kusto_rows(response)
+    }
+    _check_kql_names(
+        kql_database,
+        kql_settings,
+        field_references,
+        columns,
+        lambda: _kusto_table_schema(query_uri, token, kql_database.id or "", query),
+        computed_names=set(),
+    )
+    return {
+        "method": "query",
+        "columns": [{"name": name, "type": kind} for name, kind in columns.items()],
+    }
+
+
+def _kusto_table_schema(
+    query_uri: str, token: str, database_id: str, query: str
+) -> str:
+    try:
+        response = _kusto_request(
+            query_uri, token, database_id, ".show database cslschema", management=True
+        )
+    except _KqlValidationUnavailable:
+        return ""
+    if response.status_code != 200:
+        return ""
+    tables = {
+        str(row.get("TableName")): str(row.get("Schema") or "")
+        for row in _kusto_rows(response)
+    }
+    return _format_table_schemas(tables, query)
+
+
+def _format_table_schemas(tables: dict[str, str], query: str) -> str:
+    referenced = {
+        name: schema
+        for name, schema in tables.items()
+        if re.search(rf"(?<![\w.]){re.escape(name)}(?!\w)", query)
+    }
+    selected = referenced or dict(list(tables.items())[:20])
+    return "; ".join(
+        f"{name}({', '.join(part.strip() for part in schema.split(','))})"
+        for name, schema in selected.items()
+    )
+
+
+def _validate_kql_with_definition(
+    kql_database: Item,
+    kql_settings: dict[str, Any],
+    field_references: list[tuple[str, str]],
+) -> dict[str, Any]:
+    request = Namespace(
+        ws_id=kql_database.workspace.id,
+        id=kql_database.id,
+        item_uri=format_mapping[ItemType.KQL_DATABASE],
+        format=None,
+    )
+    try:
+        response = item_api.get_item_definition(request, item_uri=True)
+    except FabricCLIError as ex:
+        raise _KqlValidationUnavailable(ex.message) from ex
+    parts = (
+        _response_object(response.text, "KQL Database definition").get("definition")
+        or {}
+    ).get("parts") or []
+    script = next(
+        (
+            part.get("payload")
+            for part in parts
+            if isinstance(part, dict) and part.get("path") == "DatabaseSchema.kql"
+        ),
+        None,
+    )
+    if not isinstance(script, str):
+        raise _KqlValidationUnavailable("the database definition has no schema")
+    tables = _parse_database_schema(
+        base64.b64decode(script).decode("utf-8", errors="replace")
+    )
+    query = kql_settings["query"]
+    referenced = {
+        name: columns
+        for name, columns in tables.items()
+        if re.search(rf"(?<![\w.]){re.escape(name)}(?!\w)", query)
+    }
+    if tables and not referenced:
+        raise _invalid_input(
+            f"The KQL query does not reference a table in '{kql_database.path}'.\n"
+            "Table schema: "
+            + _format_table_schemas(
+                {name: ",".join(cols) for name, cols in tables.items()}, ""
+            )
+        )
+    columns: dict[str, str] = {}
+    for table_columns in referenced.values():
+        for column in table_columns:
+            name, _, kind = column.partition(":")
+            columns.setdefault(name.strip(), kind.strip())
+    table_schema = _format_table_schemas(
+        {name: ",".join(cols) for name, cols in referenced.items()}, ""
+    )
+    output_columns = _static_kql_output_columns(query, columns, table_schema)
+    computed = (
+        set()
+        if output_columns is not None
+        else set(re.findall(r"([A-Za-z_]\w*)\s*=(?!=)", query))
+    )
+    _check_kql_names(
+        kql_database,
+        kql_settings,
+        field_references,
+        output_columns if output_columns is not None else columns,
+        lambda: table_schema,
+        computed_names=computed,
+    )
+    final_columns = output_columns if output_columns is not None else columns
+    return {
+        "method": "schema",
+        "columns": [
+            {"name": name, "type": kind} for name, kind in final_columns.items()
+        ],
+    }
+
+
+def _static_kql_output_columns(
+    query: str, columns: dict[str, str], table_schema: str
+) -> dict[str, str] | None:
+    """Track columns through simple project/extend stages; None when untrackable."""
+    current = dict(columns)
+    body = re.sub(
+        r"^\s*(?://[^\n]*\n\s*)*declare\s+query_parameters\s*\([^()]*\)\s*;",
+        "",
+        query,
+        flags=re.IGNORECASE,
+    )
+    for stage in body.split("|")[1:]:
+        operator = re.match(r"\s*([a-z][\w-]*)\s*(.*)", stage, re.S | re.I)
+        if not operator:
+            continue
+        name, rest = operator.group(1).lower(), operator.group(2)
+        if name in {"where", "take", "limit", "sort", "order", "top", "distinct"}:
+            if name == "distinct":
+                return None
+            continue
+        if name in {"project", "project-keep", "extend", "project-away"}:
+            items = [item.strip() for item in _split_top_level(rest) if item.strip()]
+            if name == "project-away":
+                for item in items:
+                    current.pop(item, None)
+                continue
+            projected: dict[str, str] = {} if name == "project" else dict(current)
+            for item in items:
+                assignment = re.match(r"([A-Za-z_]\w*)\s*=(?!=)", item)
+                if assignment:
+                    projected[assignment.group(1)] = "unknown"
+                    continue
+                if not re.fullmatch(r"[A-Za-z_]\w*", item):
+                    return None
+                if name == "extend":
+                    return None
+                if item not in current:
+                    raise _invalid_input(
+                        f"The KQL query {name}s column '{item}', which does not exist "
+                        f"at that point. Available columns: "
+                        f"{', '.join(f'{k}:{v}' for k, v in current.items())}.\n"
+                        f"Table schema: {table_schema}"
+                    )
+                projected[item] = current[item]
+            current = projected
+            continue
+        return None
+    return current
+
+
+def _split_top_level(text: str) -> list[str]:
+    items, depth, start = [], 0, 0
+    for index, char in enumerate(text):
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+        elif char == "," and depth == 0:
+            items.append(text[start:index])
+            start = index + 1
+    items.append(text[start:])
+    return items
+
+
+def _parse_database_schema(script: str) -> dict[str, list[str]]:
+    tables: dict[str, list[str]] = {}
+    for match in _KQL_TABLE_DECLARATION.finditer(script):
+        name = match.group(1).strip("[]'\" ")
+        tables[name] = [
+            column.strip().strip("[]'\" ").replace("'", "").replace('"', "")
+            for column in match.group(2).split(",")
+            if column.strip()
+        ]
+    return tables
+
+
+def _check_kql_names(
+    kql_database: Item,
+    kql_settings: dict[str, Any],
+    field_references: list[tuple[str, str]],
+    columns: dict[str, str],
+    schema: Any,
+    computed_names: set[str],
+) -> None:
+    output = ", ".join(f"{name}:{kind}" for name, kind in columns.items())
+    time_field = kql_settings.get("time_field")
+    if time_field and time_field not in computed_names:
+        kind = columns.get(time_field)
+        if kind is None:
+            raise _invalid_input(
+                f"--time-field '{time_field}' is not a column of the KQL query output "
+                f"for '{kql_database.path}'. Query output columns: {output}.\n"
+                f"Table schema: {schema()}"
+            )
+        if kind.lower() not in {"datetime", "unknown"}:
+            raise _invalid_input(
+                f"--time-field '{time_field}' is a {kind} column; use a datetime "
+                f"column. Query output columns: {output}."
+            )
+    for field_name, entity_name in field_references:
+        if field_name not in columns and field_name not in computed_names:
+            raise _invalid_input(
+                f"Field '{field_name}' used by entity '{entity_name}' is not a column "
+                f"of the KQL query output. Query output columns: {output}.\n"
+                f"Table schema: {schema()}"
+            )
+
+
 def _require_source_event_placeholder(entities: list[dict[str, Any]]) -> None:
+    """Require the Rule to reach '$sourceEvent' directly or via split/attribute chains."""
     rules = [entity for entity in entities if _is_rule_entity(entity)]
-    if len(rules) != 1 or not _has_reference(
-        rules[0], "EventReference", _SOURCE_EVENT_PLACEHOLDER
+    if len(rules) != 1:
+        raise _invalid_input(
+            "Trigger creation requires exactly one timeSeriesView-v1 Rule entity."
+        )
+    if not any(
+        _has_reference(entity, "EventReference", _SOURCE_EVENT_PLACEHOLDER)
+        for entity in entities
     ):
         raise _invalid_input(
-            "The trigger Rule must reference the reserved '$sourceEvent' entityId through an EventReference."
+            "No supplied entity references '$sourceEvent'. Set the EventSelector of "
+            "the Rule, or of a SplitEvent or attribute the Rule uses, to "
+            '{"kind": "EventReference", "arguments": [{"name": "entityId", '
+            '"type": "string", "value": "$sourceEvent"}]}.'
         )
+    rule = rules[0]
+    by_id = {entity["uniqueIdentifier"]: entity for entity in entities}
+    visited: set[str] = set()
+    pending = list(_entity_reference_ids(rule))
+    while pending:
+        identifier = pending.pop()
+        if identifier == _SOURCE_EVENT_PLACEHOLDER:
+            return
+        if identifier in visited or identifier not in by_id:
+            continue
+        visited.add(identifier)
+        pending.extend(_entity_reference_ids(by_id[identifier]))
+    raise _invalid_input(
+        f"Rule '{_entity_payload(rule).get('name')}' does not reach '$sourceEvent'. "
+        "Its EventReference or AttributeReference chain must lead to an entity "
+        "whose EventReference is '$sourceEvent' (for example Rule -> SplitEvent "
+        "-> $sourceEvent, or Rule -> attribute -> SplitEvent -> $sourceEvent)."
+    )
+
+
+_VIEW_DEFINITION_TYPES = ("Rule", "Event", "Attribute", "Object")
+_REFERENCE_TARGET_TYPES = {
+    "EventReference": {"Event"},
+    "AttributeReference": {"Attribute"},
+}
+_ACTION_ROW_KINDS = {"EmailMessage", "TeamsMessage", "TeamsBinding", "EmailBinding"}
+
+
+def _describe_entity(entity: dict[str, Any]) -> str:
+    definition_type = _entity_definition(entity).get("type") or entity.get("type")
+    name = _entity_payload(entity).get("name")
+    return f"{entity['uniqueIdentifier']} {definition_type} '{name}'"
+
+
+def _validate_trigger_entities(
+    entities: list[dict[str, Any]],
+    existing_entities: list[dict[str, Any]] | None = None,
+) -> None:
+    """Client-side checks with fix-it messages before any service call."""
+    supplied = {entity["uniqueIdentifier"]: entity for entity in entities}
+    known = {
+        entity["uniqueIdentifier"]: entity
+        for entity in existing_entities or []
+        if isinstance(entity.get("uniqueIdentifier"), str)
+    }
+    known.update(supplied)
+    supplied_ids = "; ".join(_describe_entity(entity) for entity in entities)
+
+    for index, entity in enumerate(entities):
+        if entity.get("type") != "timeSeriesView-v1":
+            continue
+        entity_id = entity["uniqueIdentifier"]
+        payload = entity.get("payload")
+        if not isinstance(payload, dict):
+            raise _invalid_input(
+                f"Entity at index {index} ({entity_id}) is missing its payload object."
+            )
+        name = payload.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise _invalid_input(
+                f"Entity at index {index} ({entity_id}) is missing payload.name."
+            )
+        definition = payload.get("definition")
+        definition_type = (
+            definition.get("type") if isinstance(definition, dict) else None
+        )
+        if definition_type not in _VIEW_DEFINITION_TYPES:
+            raise _invalid_input(
+                f"Entity '{name}' ({entity_id}) needs payload.definition.type set to "
+                f"one of {', '.join(_VIEW_DEFINITION_TYPES)}."
+            )
+        assert isinstance(definition, dict)
+        instance = definition.get("instance")
+        if definition_type != "Object":
+            if not isinstance(instance, dict):
+                raise _invalid_input(
+                    f"Entity '{name}' ({entity_id}) needs payload.definition.instance "
+                    "as a JSON object (or a JSON string of one)."
+                )
+            if not isinstance(instance.get("templateId"), str):
+                raise _invalid_input(
+                    f"Entity '{name}' ({entity_id}) is missing "
+                    "payload.definition.instance.templateId."
+                )
+            if not isinstance(instance.get("steps"), list):
+                raise _invalid_input(
+                    f"Entity '{name}' ({entity_id}) is missing "
+                    "payload.definition.instance.steps (a list)."
+                )
+        parent_object = payload.get("parentObject")
+        if parent_object is not None:
+            target_id = (
+                parent_object.get("targetUniqueIdentifier")
+                if isinstance(parent_object, dict)
+                else None
+            )
+            target = known.get(target_id) if isinstance(target_id, str) else None
+            if target is None or _entity_definition(target).get("type") != "Object":
+                raise _invalid_input(
+                    f"Entity '{name}' ({entity_id}) has parentObject "
+                    f"'{target_id}', which is not a supplied Object entity. "
+                    f"Supplied IDs: {supplied_ids}."
+                )
+        for row in _walk_dicts(instance):
+            reference_kind = row.get("kind")
+            if reference_kind not in _REFERENCE_TARGET_TYPES:
+                continue
+            for argument in _walk_dicts(row.get("arguments")):
+                if argument.get("name") != "entityId":
+                    continue
+                target_id = argument.get("value")
+                if target_id == _SOURCE_EVENT_PLACEHOLDER:
+                    if reference_kind != "EventReference":
+                        raise _invalid_input(
+                            f"Entity '{name}' ({entity_id}) uses '$sourceEvent' in an "
+                            f"{reference_kind}; '$sourceEvent' is only valid as an "
+                            "EventReference target."
+                        )
+                    continue
+                target = known.get(target_id) if isinstance(target_id, str) else None
+                if target is None:
+                    raise _invalid_input(
+                        f"Entity '{name}' ({entity_id}) references '{target_id}' via "
+                        f"{reference_kind}, but no supplied entity has that ID. Use "
+                        f"'$sourceEvent' for the source event, or one of the supplied "
+                        f"IDs: {supplied_ids}."
+                    )
+                target_type = _entity_definition(target).get("type")
+                if target_type not in _REFERENCE_TARGET_TYPES[reference_kind]:
+                    raise _invalid_input(
+                        f"Entity '{name}' ({entity_id}) has an {reference_kind} to "
+                        f"{_describe_entity(target)}; an {reference_kind} must target "
+                        f"an {'/'.join(sorted(_REFERENCE_TARGET_TYPES[reference_kind]))} entity."
+                    )
+        if definition_type == "Rule":
+            _validate_rule_actions(entity, known)
+
+
+def _validate_rule_actions(
+    rule: dict[str, Any], known: dict[str, dict[str, Any]]
+) -> None:
+    rule_name = _entity_payload(rule).get("name")
+    instance = _entity_definition(rule).get("instance")
+    for row in _walk_dicts(instance):
+        if row.get("kind") not in _ACTION_ROW_KINDS and row.get("name") not in (
+            _ACTION_ROW_KINDS
+        ):
+            continue
+        arguments = row.get("arguments")
+        if not isinstance(arguments, list):
+            continue
+        for argument in arguments:
+            if not isinstance(argument, dict):
+                continue
+            field = argument.get("name")
+            if (
+                row.get("kind") == "EmailMessage"
+                and field == "sentTo"
+                and not argument.get("values")
+            ):
+                raise _invalid_input(
+                    f"Rule '{rule_name}' EmailMessage needs at least one sentTo "
+                    'recipient: {"name": "sentTo", "type": "array", "values": '
+                    '[{"type": "string", "value": "user@contoso.com"}]}.'
+                )
+            for reference in _walk_dicts(argument):
+                if reference.get("kind") != "AttributeReference":
+                    continue
+                target_id = next(
+                    (
+                        child.get("value")
+                        for child in _walk_dicts(reference.get("arguments"))
+                        if child.get("name") == "entityId"
+                    ),
+                    None,
+                )
+                target = known.get(target_id) if isinstance(target_id, str) else None
+                target_instance = (
+                    _entity_definition(target).get("instance") if target else None
+                )
+                if (
+                    target is not None
+                    and isinstance(target_id, str)
+                    and isinstance(target_instance, dict)
+                    and target_instance.get("templateId") == "IdentityPartAttribute"
+                ):
+                    split_event, field_name = _split_for_identity(known, target_id)
+                    raise _invalid_input(
+                        f"Rule '{rule_name}' action field '{field}' binds "
+                        f"'{_entity_payload(target).get('name')}' ({target_id}), an "
+                        "IdentityPartAttribute (the split ID). Action messages must "
+                        "bind a BasicEventAttribute that reads the field from the "
+                        "split event: templateId BasicEventAttribute with an "
+                        f"EventSelector EventReference to '{split_event or '<split event id>'}' "
+                        f"and an EventFieldSelector fieldName '{field_name or '<field>'}'."
+                    )
+
+
+def _split_for_identity(
+    entities: dict[str, dict[str, Any]], identity_id: str
+) -> tuple[str | None, str | None]:
+    for entity in entities.values():
+        instance = _entity_definition(entity).get("instance")
+        if not isinstance(instance, dict) or instance.get("templateId") != "SplitEvent":
+            continue
+        for row in _walk_dicts(instance):
+            if row.get("kind") != "FieldIdMapping":
+                continue
+            arguments = row.get("arguments") or []
+            if _contains_value(arguments, identity_id):
+                field_name = next(
+                    (
+                        argument.get("value")
+                        for argument in arguments
+                        if isinstance(argument, dict)
+                        and argument.get("name") == "fieldName"
+                    ),
+                    None,
+                )
+                return entity["uniqueIdentifier"], field_name
+    return None, None
+
+
+def _entity_field_references(
+    entities: list[dict[str, Any]],
+) -> list[tuple[str, str]]:
+    """Return (fieldName, entity name) pairs that read source event fields."""
+    references: list[tuple[str, str]] = []
+    for entity in entities:
+        instance = _entity_definition(entity).get("instance")
+        for row in _walk_dicts(instance):
+            if row.get("kind") not in {"FieldIdMapping", "EventField"}:
+                continue
+            for argument in _walk_dicts(row.get("arguments")):
+                value = argument.get("value")
+                if argument.get("name") == "fieldName" and isinstance(value, str):
+                    references.append((value, str(_entity_payload(entity).get("name"))))
+    return references
 
 
 def _replace_event_placeholder(entities: list[dict[str, Any]], event_id: str) -> None:

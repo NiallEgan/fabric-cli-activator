@@ -45,8 +45,12 @@ CLI does not select the first result or mutate every match.
 
 The currently verified create flow uses a workspace path and the public
 Real-Time Hub workspace-event definition contract. Pass a JSON array inline;
-`definition.instance` values must be JSON objects. The Rule must contain an
-`EventReference` whose `entityId` is the reserved `$sourceEvent` placeholder.
+`definition.instance` values must be JSON objects (a JSON string of an object
+is also accepted). At least one entity must contain an `EventReference` whose
+`entityId` is the reserved `$sourceEvent` placeholder, and the Rule must reach
+it directly or through its `EventReference`/`AttributeReference` chain. For a
+per-object rule, point a `SplitEvent`'s `EventSelector` at `$sourceEvent` and
+have the Rule (or an attribute it uses) reference the split event.
 The CLI generates the source, `SourceEvent`, and dedicated container, then
 resolves the placeholder before saving.
 Supply valid email, Teams, or Fabric item invocation actions in the inline
@@ -140,6 +144,47 @@ source workspace using the rule name exactly; an existing item with that name
 causes an error. An explicit `--activator` path reuses an existing `.Reflex`
 item or creates it at that path when absent. Caller-supplied entity IDs are
 preserved and collisions fail.
+
+### Validation, dry run, and create output
+
+Before writing, `create` checks the entities locally and names the fix:
+missing `payload.name`, `definition.type`, `instance.templateId` or `steps`;
+`EventReference`, `AttributeReference` and `parentObject` IDs that are not
+supplied (or existing) entities of the right kind; an `EmailMessage` without a
+`sentTo` recipient; and action fields that bind an `IdentityPartAttribute`
+(the split ID). Action messages must bind a `BasicEventAttribute` that reads
+the field from the split event. For KQL Database sources, `create` also checks
+the query, `--time-field` and every entity `fieldName` against the query
+output columns. A bad column fails with the table schema, for example:
+
+```text
+The KQL query failed validation against '/Operations.Workspace/Plant.KQLDatabase': 'project' operator: Failed to resolve scalar expression named 'Temp'
+Table schema: FurnaceReadings(Timestamp:datetime, FurnaceId:string, TemperatureC:real)
+```
+
+The check compiles the query when the signed-in identity can get a Kusto
+token. Otherwise it uses the database schema from the item definition and
+tracks simple `project`/`extend` stages. If neither is reachable, a warning is
+printed and the check is skipped.
+
+`--dry-run` runs every check and prints the result without creating an
+Activator, wiring an Eventstream, or writing a definition. A successful create
+reads the persisted definition back and prints a compact summary:
+
+```text
+Created trigger 'Furnace stopped' (ID <rule>) on '/Operations.Workspace/Plant.KQLDatabase' - running.
+  Activator: /Operations.Workspace/Furnace alerts.Reflex (ID <id>)
+  Source:    kqlSource-v1, every 60s, time field Timestamp
+  Columns:   Timestamp:datetime, FurnaceId:string, TemperatureC:real
+  Split:     FurnaceId (object 'Furnace')
+  Condition: NoHeartbeat(duration=10m)
+  Action:    EmailMessage: sentTo ops@contoso.com; subject "Furnace alert"; headline "Furnace {Furnace ID} stopped"
+  State:     Running (verified from persisted definition)
+```
+
+With `--output_format json`, the data has the `trigger get` fields plus
+`summary` (`split`, `condition`, `actions`, `state`), `verified`, and
+`queryColumns` for KQL sources; `--dry-run` adds `dryRun: true`.
 
 ## KQL Database source settings
 
