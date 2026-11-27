@@ -153,19 +153,8 @@ missing `payload.name`, `definition.type`, `instance.templateId` or `steps`;
 supplied (or existing) entities of the right kind; an `EmailMessage` without a
 `sentTo` recipient; and action fields that bind an `IdentityPartAttribute`
 (the split ID). Action messages must bind a `BasicEventAttribute` that reads
-the field from the split event. For KQL Database sources, `create` also checks
-the query, `--time-field` and every entity `fieldName` against the query
-output columns. A bad column fails with the table schema, for example:
-
-```text
-The KQL query failed validation against '/Operations.Workspace/Plant.KQLDatabase': 'project' operator: Failed to resolve scalar expression named 'Temp'
-Table schema: FurnaceReadings(Timestamp:datetime, FurnaceId:string, TemperatureC:real)
-```
-
-The check compiles the query when the signed-in identity can get a Kusto
-token. Otherwise it uses the database schema from the item definition and
-tracks simple `project`/`extend` stages. If neither is reachable, a warning is
-printed and the check is skipped.
+the field from the split event. The CLI does not read the source schema: check
+KQL column names before you create the trigger.
 
 `--dry-run` runs every check and prints the result without creating an
 Activator, wiring an Eventstream, or writing a definition. A successful create
@@ -175,7 +164,6 @@ reads the persisted definition back and prints a compact summary:
 Created trigger 'Furnace stopped' (ID <rule>) on '/Operations.Workspace/Plant.KQLDatabase' - running.
   Activator: /Operations.Workspace/Furnace alerts.Reflex (ID <id>)
   Source:    kqlSource-v1, every 60s, time field Timestamp
-  Columns:   Timestamp:datetime, FurnaceId:string, TemperatureC:real
   Split:     FurnaceId (object 'Furnace')
   Condition: NoHeartbeat(duration=10m)
   Action:    EmailMessage: sentTo ops@contoso.com; subject "Furnace alert"; headline "Furnace {Furnace ID} stopped"
@@ -183,8 +171,8 @@ Created trigger 'Furnace stopped' (ID <rule>) on '/Operations.Workspace/Plant.KQ
 ```
 
 With `--output_format json`, the data has the `trigger get` fields plus
-`summary` (`split`, `condition`, `actions`, `state`), `verified`, and
-`queryColumns` for KQL sources; `--dry-run` adds `dryRun: true`.
+`summary` (`split`, `condition`, `actions`, `state`) and `verified`;
+`--dry-run` adds `dryRun: true`.
 
 ## KQL Database source settings
 

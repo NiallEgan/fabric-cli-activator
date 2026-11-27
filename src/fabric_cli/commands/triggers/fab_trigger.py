@@ -17,7 +17,6 @@ from fabric_cli.client import fab_api_workspace as workspace_api
 from fabric_cli.core import (
     fab_constant,
     fab_handle_context,
-    fab_logger,
     fab_state_config,
 )
 from fabric_cli.core.fab_auth import FabAuth
@@ -208,12 +207,6 @@ def create_command(args: Namespace) -> None:
     if not is_new:
         existing_entities, parts = _load_entities(args, target)
     _validate_trigger_entities(input_entities, existing_entities)
-    query_validation: dict[str, Any] | None = None
-    if kql_settings is not None:
-        assert isinstance(source, Item)
-        query_validation = _validate_kql_query_against_source(
-            source, kql_settings, _entity_field_references(input_entities)
-        )
     occupied_ids = {
         entity["uniqueIdentifier"]
         for entity in existing_entities
@@ -335,8 +328,6 @@ def create_command(args: Namespace) -> None:
         details["dryRun"] = True
         if is_new:
             details["activator"]["new"] = True
-        if query_validation is not None:
-            details["queryColumns"] = query_validation["columns"]
         _print_write_result(args, "Validated", source, details, include_summary=True)
         return
     if is_new and not (
@@ -366,8 +357,6 @@ def create_command(args: Namespace) -> None:
     details = _read_back_created_trigger(
         args, target, source, created_rule["uniqueIdentifier"], details
     )
-    if query_validation is not None:
-        details["queryColumns"] = query_validation["columns"]
     _print_write_result(args, "Created", source, details, include_summary=True)
 
 
@@ -2201,12 +2190,6 @@ def _summary_lines(details: dict[str, Any]) -> list[str]:
     if isinstance(event_time, dict) and event_time.get("timeFieldName"):
         source.append(f"time field {event_time['timeFieldName']}")
     lines.append("  Source:    " + ", ".join(source))
-    columns = details.get("queryColumns")
-    if columns:
-        lines.append(
-            "  Columns:   "
-            + ", ".join(f"{column['name']}:{column['type']}" for column in columns)
-        )
     for split in summary.get("split") or []:
         lines.append(
             f"  Split:     {', '.join(str(field) for field in split.get('fields') or [])}"
@@ -2700,378 +2683,6 @@ def _validate_kql_time_axis(
         )
 
 
-_KUSTO_SCOPE = ["https://kusto.kusto.windows.net/.default"]
-_KQL_TABLE_DECLARATION = re.compile(
-    r"^\s*\.create(?:-merge)?\s+table\s+(\[['\"]?[^\]]+?['\"]?\]|[A-Za-z_][\w]*)\s*\((.*)\)",
-    re.IGNORECASE | re.MULTILINE,
-)
-
-
-class _KqlValidationUnavailable(Exception):
-    pass
-
-
-def _validate_kql_query_against_source(
-    kql_database: Item,
-    kql_settings: dict[str, Any],
-    field_references: list[tuple[str, str]],
-) -> dict[str, Any] | None:
-    """Check the KQL query, --time-field, and entity fields against the database.
-
-    Compiles `<query> | getschema` through the database query endpoint when a Kusto
-    token is available; otherwise checks names against the database schema from the
-    item definition. Returns the query output columns, or None when no check ran.
-    """
-    try:
-        properties = _kql_database_properties(kql_database)
-        query_uri = properties.get("queryServiceUri")
-        if not isinstance(query_uri, str) or not query_uri:
-            raise _KqlValidationUnavailable("the database has no queryServiceUri")
-        try:
-            token = FabAuth().get_access_token(_KUSTO_SCOPE, interactive_renew=False)
-        except Exception as ex:  # Kusto scope may be unsupported for this identity.
-            token = None
-            fab_logger.log_debug(f"Kusto token unavailable: {ex}")
-        if token:
-            return _validate_kql_with_kusto(
-                kql_database, query_uri, token, kql_settings, field_references
-            )
-        return _validate_kql_with_definition(
-            kql_database, kql_settings, field_references
-        )
-    except _KqlValidationUnavailable as ex:
-        fab_ui.print_warning(
-            f"Skipped the KQL query check against '{kql_database.path}': {ex}."
-        )
-        return None
-
-
-def _kql_database_properties(kql_database: Item) -> dict[str, Any]:
-    request = Namespace(
-        ws_id=kql_database.workspace.id,
-        id=kql_database.id,
-        item_uri=format_mapping[ItemType.KQL_DATABASE],
-    )
-    try:
-        response = item_api.get_item(request, item_uri=True)
-    except FabricCLIError as ex:
-        raise _KqlValidationUnavailable(ex.message) from ex
-    properties = _response_object(response.text, "KQL Database").get("properties")
-    return properties if isinstance(properties, dict) else {}
-
-
-def _kusto_request(
-    query_uri: str,
-    token: str,
-    database_id: str,
-    csl: str,
-    management: bool = False,
-    parameters: dict[str, str] | None = None,
-) -> Any:
-    import requests
-
-    body: dict[str, Any] = {"db": database_id, "csl": csl}
-    if parameters:
-        body["properties"] = json.dumps({"Parameters": parameters})
-    try:
-        return requests.post(
-            f"{query_uri.rstrip('/')}/v1/rest/{'mgmt' if management else 'query'}",
-            json=body,
-            headers={
-                "Authorization": f"Bearer {token}",
-                "Content-Type": "application/json",
-                "Accept": "application/json",
-            },
-            timeout=60,
-        )
-    except requests.RequestException as ex:
-        raise _KqlValidationUnavailable(f"the query endpoint is unreachable ({ex})")
-
-
-def _kusto_rows(response: Any) -> list[dict[str, Any]]:
-    tables = response.json().get("Tables") or []
-    if not tables:
-        return []
-    columns = [column.get("ColumnName") for column in tables[0].get("Columns", [])]
-    return [dict(zip(columns, row)) for row in tables[0].get("Rows", [])]
-
-
-def _kusto_error_message(response: Any) -> str:
-    try:
-        error = response.json().get("error", {})
-    except ValueError:
-        return response.text[:500]
-    message = error.get("@message") or error.get("message") or response.text[:500]
-    message = str(message).split(" Error details:")[0].strip()
-    return re.sub(r"^Semantic error:\s*", "", message)
-
-
-def _validate_kql_with_kusto(
-    kql_database: Item,
-    query_uri: str,
-    token: str,
-    kql_settings: dict[str, Any],
-    field_references: list[tuple[str, str]],
-) -> dict[str, Any]:
-    assert kql_database.id is not None
-    query = kql_settings["query"].rstrip().rstrip(";")
-    parameter_values = {
-        parameter["name"]: parameter["value"]
-        for parameter in kql_settings["query_parameters"]
-    }
-    csl = query + "\n| getschema"
-    response = _kusto_request(
-        query_uri, token, kql_database.id, csl, parameters=parameter_values
-    )
-    if response.status_code in (401, 403):
-        return _validate_kql_with_definition(
-            kql_database, kql_settings, field_references
-        )
-    if response.status_code == 400:
-        schema = _kusto_table_schema(query_uri, token, kql_database.id, query)
-        raise _invalid_input(
-            f"The KQL query failed validation against '{kql_database.path}': "
-            f"{_kusto_error_message(response)}"
-            + (f"\nTable schema: {schema}" if schema else "")
-        )
-    if response.status_code != 200:
-        raise _KqlValidationUnavailable(
-            f"the query endpoint returned HTTP {response.status_code}"
-        )
-    columns = {
-        str(row.get("ColumnName")): str(row.get("ColumnType"))
-        for row in _kusto_rows(response)
-    }
-    _check_kql_names(
-        kql_database,
-        kql_settings,
-        field_references,
-        columns,
-        lambda: _kusto_table_schema(query_uri, token, kql_database.id or "", query),
-        computed_names=set(),
-    )
-    return {
-        "method": "query",
-        "columns": [{"name": name, "type": kind} for name, kind in columns.items()],
-    }
-
-
-def _kusto_table_schema(
-    query_uri: str, token: str, database_id: str, query: str
-) -> str:
-    try:
-        response = _kusto_request(
-            query_uri, token, database_id, ".show database cslschema", management=True
-        )
-    except _KqlValidationUnavailable:
-        return ""
-    if response.status_code != 200:
-        return ""
-    tables = {
-        str(row.get("TableName")): str(row.get("Schema") or "")
-        for row in _kusto_rows(response)
-    }
-    return _format_table_schemas(tables, query)
-
-
-def _format_table_schemas(tables: dict[str, str], query: str) -> str:
-    referenced = {
-        name: schema
-        for name, schema in tables.items()
-        if re.search(rf"(?<![\w.]){re.escape(name)}(?!\w)", query)
-    }
-    selected = referenced or dict(list(tables.items())[:20])
-    return "; ".join(
-        f"{name}({', '.join(part.strip() for part in schema.split(','))})"
-        for name, schema in selected.items()
-    )
-
-
-def _validate_kql_with_definition(
-    kql_database: Item,
-    kql_settings: dict[str, Any],
-    field_references: list[tuple[str, str]],
-) -> dict[str, Any]:
-    request = Namespace(
-        ws_id=kql_database.workspace.id,
-        id=kql_database.id,
-        item_uri=format_mapping[ItemType.KQL_DATABASE],
-        format=None,
-    )
-    try:
-        response = item_api.get_item_definition(request, item_uri=True)
-    except FabricCLIError as ex:
-        raise _KqlValidationUnavailable(ex.message) from ex
-    parts = (
-        _response_object(response.text, "KQL Database definition").get("definition")
-        or {}
-    ).get("parts") or []
-    script = next(
-        (
-            part.get("payload")
-            for part in parts
-            if isinstance(part, dict) and part.get("path") == "DatabaseSchema.kql"
-        ),
-        None,
-    )
-    if not isinstance(script, str):
-        raise _KqlValidationUnavailable("the database definition has no schema")
-    tables = _parse_database_schema(
-        base64.b64decode(script).decode("utf-8", errors="replace")
-    )
-    query = kql_settings["query"]
-    referenced = {
-        name: columns
-        for name, columns in tables.items()
-        if re.search(rf"(?<![\w.]){re.escape(name)}(?!\w)", query)
-    }
-    if tables and not referenced:
-        raise _invalid_input(
-            f"The KQL query does not reference a table in '{kql_database.path}'.\n"
-            "Table schema: "
-            + _format_table_schemas(
-                {name: ",".join(cols) for name, cols in tables.items()}, ""
-            )
-        )
-    columns: dict[str, str] = {}
-    for table_columns in referenced.values():
-        for column in table_columns:
-            name, _, kind = column.partition(":")
-            columns.setdefault(name.strip(), kind.strip())
-    table_schema = _format_table_schemas(
-        {name: ",".join(cols) for name, cols in referenced.items()}, ""
-    )
-    output_columns = _static_kql_output_columns(query, columns, table_schema)
-    computed = (
-        set()
-        if output_columns is not None
-        else set(re.findall(r"([A-Za-z_]\w*)\s*=(?!=)", query))
-    )
-    _check_kql_names(
-        kql_database,
-        kql_settings,
-        field_references,
-        output_columns if output_columns is not None else columns,
-        lambda: table_schema,
-        computed_names=computed,
-    )
-    final_columns = output_columns if output_columns is not None else columns
-    return {
-        "method": "schema",
-        "columns": [
-            {"name": name, "type": kind} for name, kind in final_columns.items()
-        ],
-    }
-
-
-def _static_kql_output_columns(
-    query: str, columns: dict[str, str], table_schema: str
-) -> dict[str, str] | None:
-    """Track columns through simple project/extend stages; None when untrackable."""
-    current = dict(columns)
-    body = re.sub(
-        r"^\s*(?://[^\n]*\n\s*)*declare\s+query_parameters\s*\([^()]*\)\s*;",
-        "",
-        query,
-        flags=re.IGNORECASE,
-    )
-    for stage in body.split("|")[1:]:
-        operator = re.match(r"\s*([a-z][\w-]*)\s*(.*)", stage, re.S | re.I)
-        if not operator:
-            continue
-        name, rest = operator.group(1).lower(), operator.group(2)
-        if name in {"where", "take", "limit", "sort", "order", "top", "distinct"}:
-            if name == "distinct":
-                return None
-            continue
-        if name in {"project", "project-keep", "extend", "project-away"}:
-            items = [item.strip() for item in _split_top_level(rest) if item.strip()]
-            if name == "project-away":
-                for item in items:
-                    current.pop(item, None)
-                continue
-            projected: dict[str, str] = {} if name == "project" else dict(current)
-            for item in items:
-                assignment = re.match(r"([A-Za-z_]\w*)\s*=(?!=)", item)
-                if assignment:
-                    projected[assignment.group(1)] = "unknown"
-                    continue
-                if not re.fullmatch(r"[A-Za-z_]\w*", item):
-                    return None
-                if name == "extend":
-                    return None
-                if item not in current:
-                    raise _invalid_input(
-                        f"The KQL query {name}s column '{item}', which does not exist "
-                        f"at that point. Available columns: "
-                        f"{', '.join(f'{k}:{v}' for k, v in current.items())}.\n"
-                        f"Table schema: {table_schema}"
-                    )
-                projected[item] = current[item]
-            current = projected
-            continue
-        return None
-    return current
-
-
-def _split_top_level(text: str) -> list[str]:
-    items, depth, start = [], 0, 0
-    for index, char in enumerate(text):
-        if char in "([{":
-            depth += 1
-        elif char in ")]}":
-            depth -= 1
-        elif char == "," and depth == 0:
-            items.append(text[start:index])
-            start = index + 1
-    items.append(text[start:])
-    return items
-
-
-def _parse_database_schema(script: str) -> dict[str, list[str]]:
-    tables: dict[str, list[str]] = {}
-    for match in _KQL_TABLE_DECLARATION.finditer(script):
-        name = match.group(1).strip("[]'\" ")
-        tables[name] = [
-            column.strip().strip("[]'\" ").replace("'", "").replace('"', "")
-            for column in match.group(2).split(",")
-            if column.strip()
-        ]
-    return tables
-
-
-def _check_kql_names(
-    kql_database: Item,
-    kql_settings: dict[str, Any],
-    field_references: list[tuple[str, str]],
-    columns: dict[str, str],
-    schema: Any,
-    computed_names: set[str],
-) -> None:
-    output = ", ".join(f"{name}:{kind}" for name, kind in columns.items())
-    time_field = kql_settings.get("time_field")
-    if time_field and time_field not in computed_names:
-        kind = columns.get(time_field)
-        if kind is None:
-            raise _invalid_input(
-                f"--time-field '{time_field}' is not a column of the KQL query output "
-                f"for '{kql_database.path}'. Query output columns: {output}.\n"
-                f"Table schema: {schema()}"
-            )
-        if kind.lower() not in {"datetime", "unknown"}:
-            raise _invalid_input(
-                f"--time-field '{time_field}' is a {kind} column; use a datetime "
-                f"column. Query output columns: {output}."
-            )
-    for field_name, entity_name in field_references:
-        if field_name not in columns and field_name not in computed_names:
-            raise _invalid_input(
-                f"Field '{field_name}' used by entity '{entity_name}' is not a column "
-                f"of the KQL query output. Query output columns: {output}.\n"
-                f"Table schema: {schema()}"
-            )
-
-
 def _require_source_event_placeholder(entities: list[dict[str, Any]]) -> None:
     """Require the Rule to reach '$sourceEvent' directly or via split/attribute chains."""
     rules = [entity for entity in entities if _is_rule_entity(entity)]
@@ -3310,23 +2921,6 @@ def _split_for_identity(
                 )
                 return entity["uniqueIdentifier"], field_name
     return None, None
-
-
-def _entity_field_references(
-    entities: list[dict[str, Any]],
-) -> list[tuple[str, str]]:
-    """Return (fieldName, entity name) pairs that read source event fields."""
-    references: list[tuple[str, str]] = []
-    for entity in entities:
-        instance = _entity_definition(entity).get("instance")
-        for row in _walk_dicts(instance):
-            if row.get("kind") not in {"FieldIdMapping", "EventField"}:
-                continue
-            for argument in _walk_dicts(row.get("arguments")):
-                value = argument.get("value")
-                if argument.get("name") == "fieldName" and isinstance(value, str):
-                    references.append((value, str(_entity_payload(entity).get("name"))))
-    return references
 
 
 def _replace_event_placeholder(entities: list[dict[str, Any]], event_id: str) -> None:

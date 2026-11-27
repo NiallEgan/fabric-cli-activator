@@ -1,3 +1,3 @@
 kind: Changed
-body: Make `fab trigger create` accept per-object split rules, validate entities and KQL columns locally with fix-it messages, add `--dry-run`, and return a verified summary of the persisted trigger.
+body: Make `fab trigger create` accept per-object split rules, validate entities locally with fix-it messages, add `--dry-run`, and return a verified summary of the persisted trigger.
 time: 2026-11-27T14:30:00Z

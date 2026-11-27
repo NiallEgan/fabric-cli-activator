@@ -18,21 +18,15 @@ from fabric_cli.core.hiearchy.fab_hiearchy import Item, Tenant, Workspace
 from fabric_cli.core.fab_parser_setup import create_parser_and_subparsers
 
 _REAL_READ_BACK = fab_trigger._read_back_created_trigger
-_REAL_KQL_CHECK = fab_trigger._validate_kql_query_against_source
 
 
 @pytest.fixture(autouse=True)
 def _offline_create_checks(monkeypatch):
-    """Keep create tests offline: no persisted readback or KQL schema calls."""
+    """Keep create tests offline: no persisted readback."""
     monkeypatch.setattr(
         fab_trigger,
         "_read_back_created_trigger",
         lambda args, target, source, rule_id, submitted: submitted,
-    )
-    monkeypatch.setattr(
-        fab_trigger,
-        "_validate_kql_query_against_source",
-        lambda *args, **kwargs: None,
     )
 
 
@@ -858,7 +852,8 @@ def test_trigger_create_help_describes_validation_and_dry_run(capsys):
         parser.parse_args(["trigger", "create", "--help"])
     assert exc.value.code == 0
     help_text = " ".join(capsys.readouterr().out.split())
-    assert "table schema on a bad column" in help_text
+    assert "table schema" not in help_text
+    assert "persisted trigger back" in help_text
     assert "--dry-run" in help_text
     assert "definition.parts" not in help_text
 
@@ -2292,14 +2287,6 @@ def test_create_rejects_action_binding_to_split_identity(monkeypatch):
 
 def test_create_dry_run_writes_nothing_and_reports_summary(monkeypatch):
     _, calls = _patch_kql_create(monkeypatch)
-    monkeypatch.setattr(
-        fab_trigger,
-        "_validate_kql_query_against_source",
-        lambda *args, **kwargs: {
-            "method": "query",
-            "columns": [{"name": "Timestamp", "type": "datetime"}],
-        },
-    )
 
     fab_trigger.create_command.__wrapped__.__wrapped__(
         _kql_create_args(_per_object_entities(), dry_run=True, output_format="text")
@@ -2310,7 +2297,6 @@ def test_create_dry_run_writes_nothing_and_reports_summary(monkeypatch):
     assert message.startswith("Dry run: trigger 'Furnace stopped sending' (ID rule)")
     assert "  Split:     FurnaceId (object 'Furnace')" in message
     assert "  Condition: NoHeartbeat(duration=10m)" in message
-    assert "  Columns:   Timestamp:datetime" in message
     assert calls["output"]["data"] is None
 
 
@@ -2376,158 +2362,22 @@ def test_powerbi_metric_definition_names_missing_fields():
     )
 
 
-class _KustoResponse:
-    def __init__(self, status_code: int, body: dict):
-        self.status_code = status_code
-        self._body = body
-        self.text = json.dumps(body)
+def test_kql_create_makes_no_source_schema_calls(monkeypatch):
+    _, calls = _patch_kql_create(monkeypatch)
 
-    def json(self):
-        return self._body
+    def forbidden(*args, **kwargs):
+        raise AssertionError("create must not read the KQL source schema")
 
+    monkeypatch.setattr(fab_trigger.item_api, "get_item", forbidden)
+    monkeypatch.setattr(fab_trigger.item_api, "get_item_definition", forbidden)
+    entities = _per_object_entities()
+    entities[2]["payload"]["definition"]["instance"]["steps"][0]["rows"][1][
+        "arguments"
+    ][0]["value"] = "NotAColumn"
 
-def _kusto_table(columns: list[str], rows: list[list]) -> dict:
-    return {
-        "Tables": [
-            {"Columns": [{"ColumnName": name} for name in columns], "Rows": rows}
-        ]
-    }
-
-
-def _kql_database() -> Item:
-    return Item(
-        "Plant",
-        "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
-        _workspace(),
-        str(ItemType.KQL_DATABASE),
+    fab_trigger.create_command.__wrapped__.__wrapped__(
+        _kql_create_args(entities, dry_run=True)
     )
 
-
-def test_kql_query_error_returns_table_schema(monkeypatch):
-    def request(uri, token, database, csl, management=False, parameters=None):
-        if management:
-            return _KustoResponse(
-                200,
-                _kusto_table(
-                    ["TableName", "Schema"],
-                    [
-                        ["FurnaceReadings", "Timestamp:datetime,FurnaceId:string"],
-                        ["Other", "A:string"],
-                    ],
-                ),
-            )
-        assert parameters == {"startTime": "s", "endTime": "e"}
-        return _KustoResponse(
-            400,
-            {
-                "error": {
-                    "@message": "Semantic error: 'project' operator: Failed to resolve "
-                    "scalar expression named 'Temp'"
-                }
-            },
-        )
-
-    monkeypatch.setattr(fab_trigger, "_kusto_request", request)
-    settings = {
-        "query": "FurnaceReadings | project Temp",
-        "query_parameters": [
-            {"name": "startTime", "type": "DURATION_START", "value": "s"},
-            {"name": "endTime", "type": "DURATION_END", "value": "e"},
-        ],
-        "time_field": "Timestamp",
-    }
-
-    with pytest.raises(FabricCLIError) as exc:
-        fab_trigger._validate_kql_with_kusto(
-            _kql_database(), "https://q", "t", settings, []
-        )
-
-    assert exc.value.message == (
-        "The KQL query failed validation against '/Operations.Workspace/Plant.KQLDatabase': "
-        "'project' operator: Failed to resolve scalar expression named 'Temp'\n"
-        "Table schema: FurnaceReadings(Timestamp:datetime, FurnaceId:string)"
-    )
-
-
-@pytest.mark.parametrize(
-    "time_field, fields, expected",
-    [
-        (
-            "Timestamp",
-            [("FurnaceID", "Split")],
-            "Field 'FurnaceID' used by entity 'Split'",
-        ),
-        ("Missing", [], "--time-field 'Missing' is not a column"),
-        ("FurnaceId", [], "--time-field 'FurnaceId' is a string column"),
-    ],
-)
-def test_kql_output_columns_check_time_field_and_entity_fields(
-    monkeypatch, time_field, fields, expected
-):
-    monkeypatch.setattr(
-        fab_trigger,
-        "_kusto_request",
-        lambda *args, **kwargs: _KustoResponse(
-            200,
-            _kusto_table(
-                ["ColumnName", "ColumnType"],
-                [["Timestamp", "datetime"], ["FurnaceId", "string"]],
-            ),
-        ),
-    )
-    settings = {"query": "T", "query_parameters": [], "time_field": time_field}
-
-    with pytest.raises(FabricCLIError) as exc:
-        fab_trigger._validate_kql_with_kusto(
-            _kql_database(), "https://q", "t", settings, fields
-        )
-
-    assert expected in exc.value.message
-
-
-def test_kql_static_check_parses_schema_and_tracks_projection():
-    tables = fab_trigger._parse_database_schema(
-        ".create-merge table FurnaceReadings (Timestamp:datetime, FurnaceId:string, "
-        "TemperatureC:real) \n.create table ['Other'] (A:string)"
-    )
-    assert tables == {
-        "FurnaceReadings": [
-            "Timestamp:datetime",
-            "FurnaceId:string",
-            "TemperatureC:real",
-        ],
-        "Other": ["A:string"],
-    }
-    columns = {"Timestamp": "datetime", "FurnaceId": "string", "TemperatureC": "real"}
-    assert fab_trigger._static_kql_output_columns(
-        "declare query_parameters(s:datetime, e:datetime);\nFurnaceReadings "
-        "| where Timestamp between (s .. e) | project Timestamp, Id = FurnaceId",
-        columns,
-        "schema",
-    ) == {"Timestamp": "datetime", "Id": "unknown"}
-    with pytest.raises(FabricCLIError) as exc:
-        fab_trigger._static_kql_output_columns(
-            "FurnaceReadings | project Timestamp, Temp", columns, "FurnaceReadings(...)"
-        )
-    assert "projects column 'Temp'" in exc.value.message
-    assert "Table schema: FurnaceReadings(...)" in exc.value.message
-    assert (
-        fab_trigger._static_kql_output_columns(
-            "FurnaceReadings | summarize count() by FurnaceId", columns, ""
-        )
-        is None
-    )
-
-
-def test_kql_validation_is_skipped_with_warning_when_unavailable(monkeypatch):
-    warnings = []
-    monkeypatch.setattr(fab_trigger.fab_ui, "print_warning", warnings.append)
-
-    def unavailable(item):
-        raise fab_trigger._KqlValidationUnavailable(
-            "the database has no queryServiceUri"
-        )
-
-    monkeypatch.setattr(fab_trigger, "_kql_database_properties", unavailable)
-    assert _REAL_KQL_CHECK(_kql_database(), {}, []) is None
-    assert "Skipped the KQL query check" in warnings[0]
+    assert calls["writes"] == 0
+    assert "queryColumns" not in calls["output"]["data"]
