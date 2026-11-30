@@ -6,30 +6,42 @@ to select a particular Activator when a rule ID is ambiguous.
 
 ## Create a KQL Database trigger
 
-Use `/` between Fabric path segments, including on Windows. Check the source
-table's columns before writing the query.
-
-Supply the rule and actions in `$entities` as described below, then create the
-trigger stopped:
+`trigger create` takes a SMAPI model: a rule described as a split, a condition
+with an occurrence, and an action. The CLI validates the model locally, sends
+it to the [Activator remote MCP server](https://learn.microsoft.com/en-us/fabric/real-time-intelligence/mcp-remote-activator),
+then reads the persisted rule back. Use `/` between Fabric path segments,
+including on Windows.
 
 ```powershell
-fab trigger create Operations.Workspace/Telemetry.KQLDatabase $entities `
-  --query 'Telemetry | project Timestamp, Value' `
-  --interval 300 --snapshot --stopped
+fab trigger create Plant.Workspace/Plant.KQLDatabase -i furnace.json `
+  --source-query 'FurnaceReadings | project Timestamp, FurnaceId, TemperatureC' `
+  --source-params interval=5m,timeField=Timestamp
 ```
 
-The success response identifies the persisted trigger, source, and state. Use
-`--json` for the resolved rule and source settings. Success confirms the
-definition write; it does not establish that the rule has executed or delivered
-an action.
+```text
+Created trigger 'Furnace too hot' (ID 6f0c...) on 'Plant.Workspace/Plant.KQLDatabase' - running.
+  Activator:  Plant.Workspace/Furnace too hot.Reflex (ID 2b1e...)
+  Source:     kqlSource-v1, every 5m, time field Timestamp
+  Split:      FurnaceId
+  Condition:  NumberValueCondition(op=IsGreaterThan, threshold=90)
+  Occurrence: SustainedPeriodOption(period=10m (600000ms))
+  Action:     EmailMessage: sentTo ops@contoso.com; subject "Furnace hot"; ...
+  State:      Running (verified from persisted definition)
+```
+
+The summary lines come from the persisted definition, so they show what
+Activator stored, including the raw duration in milliseconds. `--json` returns
+the same data as `trigger get` plus `summary`, `model`, `description`, and
+`verified: true`. If the definition cannot be read back, the CLI warns and
+returns the submitted values with `verified: false`.
 
 ## Commands
 
 | Command | Description |
 |---|---|
-| `fab trigger create <source-path> <entities-json>` | Create one rule and its supporting entities. |
+| `fab trigger create <kql-database-path> -i <json>` | Create one rule from a SMAPI model. |
 | `fab trigger list <source-path>` | List matching rules in the source workspace. |
-| `fab trigger get <source-path> --id <trigger-id>` | Return the rule, source settings, and editable entities. |
+| `fab trigger get <source-path> --id <trigger-id>` | Return the rule, source settings, summary, and editable entities. |
 | `fab trigger update <source-path> --id <trigger-id>` | Patch existing entities and/or source settings. |
 | `fab trigger delete <source-path> --id <trigger-id>` | Delete the rule and its dedicated definition dependencies. |
 | `fab trigger start <source-path> --id <trigger-id>` | Start rule evaluation. |
@@ -41,225 +53,109 @@ workspaces. Without those options, lookup is limited to the source path's
 workspace. A trigger ID that matches in multiple Activators is an error; the
 CLI does not select the first result or mutate every match.
 
-## Create a Real-Time Hub workspace trigger
+## Create options
 
-The entity-based create flow uses a workspace path and the public Real-Time Hub
-workspace-event definition contract. Pass a JSON array inline;
-`definition.instance` values must be JSON objects. The Rule must contain an
-`EventReference` whose `entityId` is the reserved `$sourceEvent` placeholder.
-The CLI generates the source, `SourceEvent`, and dedicated container, then
-resolves the placeholder before saving.
-Supply valid email, Teams, or Fabric item invocation actions in the inline
-entities; the CLI preserves their caller-provided IDs and action payloads but
-does not create connector connections or infer action settings.
-The definition write does not establish that a Real-Time Hub subscription is
-delivering events.
+| Option | Description |
+|---|---|
+| `<path>` | KQL Database item path, for example `Ops.Workspace/Telemetry.KQLDatabase`. |
+| `-i`, `--input` | SMAPI model JSON: inline, a file path, or `@file`. Required. |
+| `--source-query` | KQL query: inline, a file path, or `@file`. Required. |
+| `-P`, `--source-params` | Repeatable `key=value[,key=value]`, a JSON object, or `@file`. Any value can be `@file`. |
+| `--activator <path>` | Target Activator; created when absent. Defaults to a new Activator named after the rule. |
+| `--stopped` | Stop the rule after creation. The service starts new rules, so the rule can run briefly. |
+| `--dry-run` | Run every check and print the summary without writing anything. |
+| `--json` | Return structured output. |
 
-```powershell
-$entities = @'
-[
-  {
-    "uniqueIdentifier": "11111111-2222-4333-8444-555555555555",
-    "type": "timeSeriesView-v1",
-    "payload": {
-      "name": "Run pipeline on item creation",
-      "definition": {
-        "type": "Rule",
-        "instance": {
-          "templateId": "EventTrigger",
-          "templateVersion": "1.2.4",
-          "steps": [
-            {
-              "name": "FieldsDefaultsStep",
-              "id": "33333333-3333-4333-8333-333333333333",
-              "rows": [{
-                "name": "EventSelector",
-                "kind": "Event",
-                "arguments": [{
-                  "name": "event",
-                  "type": "complex",
-                  "kind": "EventReference",
-                  "arguments": [{
-                    "name": "entityId",
-                    "type": "string",
-                    "value": "$sourceEvent"
-                  }]
-                }]
-              }]
-            },
-            {
-              "name": "EventDetectStep",
-              "id": "44444444-4444-4444-8444-444444444444",
-              "rows": [{"name": "OnEveryValue", "kind": "OnEveryValue", "arguments": []}]
-            },
-            {
-              "name": "ActStep",
-              "id": "55555555-5555-4555-8555-555555555555",
-              "rows": [{
-                "name": "FabricItemBinding",
-                "kind": "FabricItemInvocation",
-                "arguments": [
-                  {"name": "workspaceId", "type": "string", "value": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"},
-                  {"name": "itemId", "type": "string", "value": "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff"},
-                  {"name": "itemType", "type": "string", "value": "Pipeline"},
-                  {"name": "jobType", "type": "string", "value": "Pipeline"},
-                  {"name": "fabricJobConnectionDocumentId", "type": "string", "value": "22222222-3333-4444-8555-666666666666"},
-                  {"name": "additionalInformation", "type": "array", "values": []},
-                  {"name": "parameters", "type": "array", "values": []}
-                ]
-              }]
-            }
-          ]
-        },
-        "settings": {"shouldRun": false, "shouldApplyRuleOnUpdate": false}
-      }
+`--source-params` keys:
+
+| Key | Description |
+|---|---|
+| `interval` | Query interval, 60 to 86,400 seconds. Seconds or a duration such as `5m`. Required. |
+| `timeField` | Datetime result column for event-time ingestion. Without it, the query runs as written (snapshot mode). |
+| `queryParameters` | JSON array overriding the generated time parameters. |
+| `ingestionDelay` | Late-arrival delay; requires `timeField`. Seconds or a duration. |
+
+Commas split pairs only before `key=`, so values may contain commas. Unknown
+keys fail and list the valid keys. With `timeField`, the CLI supplies a
+one-hour UTC window: a query without a declaration gets `startTime` and
+`endTime`, and a declared query must declare exactly two datetime parameters in
+start, end order. The query must reference both parameters.
+
+## SMAPI models
+
+```json
+{
+  "name": "Furnace too hot",
+  "description": "Alert when a furnace stays above 90 C",
+  "stream": { "splitColumn": "FurnaceId", "filters": [] },
+  "detection": {
+    "condition": {
+      "conditionType": "isGreaterThan",
+      "arguments": [
+        { "name": "Column", "isColumnReference": true, "value": { "type": "string", "value": "TemperatureC" } },
+        { "name": "Value", "isColumnReference": false, "value": { "type": "number", "value": 90 } }
+      ]
+    },
+    "occurrence": {
+      "occurrenceType": "andStays",
+      "arguments": [
+        { "name": "Duration", "isColumnReference": false, "value": { "type": "string", "value": "10m" } }
+      ]
     }
   },
-  {
-    "uniqueIdentifier": "22222222-3333-4444-8555-666666666666",
-    "type": "fabricItemAction-v1",
-    "payload": {
-      "name": "Run operations pipeline",
-      "fabricItem": {
-        "workspaceId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
-        "itemId": "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff",
-        "itemType": "Pipeline"
-      },
-      "jobType": "Pipeline"
-    }
+  "action": {
+    "actionType": "email",
+    "arguments": [
+      { "name": "To", "isColumnReference": false, "value": { "type": "array", "value": ["ops@contoso.com"] } },
+      { "name": "Subject", "isColumnReference": false, "value": { "type": "string", "value": "Furnace hot" } },
+      { "name": "Headline", "isColumnReference": false, "value": { "type": "string", "value": "Furnace {FurnaceId} is above 90 C" } },
+      { "name": "Body", "isColumnReference": false, "value": { "type": "string", "value": "Temperature: {TemperatureC}" } },
+      { "name": "MessageLocale", "isColumnReference": false, "value": { "type": "string", "value": "en-us" } }
+    ]
   }
-]
-'@
-
-fab trigger create Operations.Workspace $entities `
-  --event-type Microsoft.Fabric.ItemCreateSucceeded `
-  --stopped
+}
 ```
 
-By default, the new rule starts immediately. `--stopped` creates it with
-`shouldRun` disabled. An omitted `--activator` creates an Activator in the
-source workspace using the rule name exactly; an existing item with that name
-causes an error. An explicit `--activator` path reuses an existing `.Reflex`
-item or creates it at that path when absent. Caller-supplied entity IDs are
-preserved and collisions fail.
+- Top-level keys are `name` (required), `description` (defaults to `name`),
+  `stream`, `detection`, and `action`. Other keys fail.
+- `stream.splitColumn` evaluates each object separately; use `""` to evaluate
+  all events together. `stream.filters` use state functions and require a
+  split.
+- Function and argument names are case-insensitive. Every listed argument is
+  required. Only `Column` arguments set `isColumnReference: true`.
+- Durations (`noPresenceOfData`, `andStays`, `everyNthTime`) accept seconds,
+  SMAPI's native unit, or `30s`, `10m`, `1h30m`, `1d`. The CLI sends whole
+  seconds.
+- Action text can insert column values with `{ColumnName}`. When the query ends
+  with a `project` list, each name must be a projected column or a column used
+  by the model; names are case-sensitive.
 
-## KQL Database source settings
+| Part | Functions |
+|---|---|
+| State conditions (also filters) | `numericIsEqualTo`, `numericIsNotEqualTo`, `isGreaterThan`, `isGreaterThanOrEqualTo`, `isLessThan`, `isLessThanOrEqualTo` (Column, Value); `isInsideRange`, `isOutsideRange` (Column, MinValue, MaxValue, MinInclusive, MaxInclusive); `textIsEqualTo`, `textIsNotEqualTo`, `beginsWith`, `contains`, `endsWith`, `doesNotBeginWith`, `doesNotContain`, `doesNotEndWith`, `hasLength*` (Column, Value); `booleanIsEqualTo`, `booleanIsNotEqualTo` (Column, Value) |
+| Change conditions (require a split) | `increasesAbove`, `increasesToOrAbove`, `decreasesBelow`, `decreasesToOrBelow` (Column, Value); `entersRange`, `exitsRange` (Column, low, high); `changesFrom`, `changesTo` (Column, Value); `increasesBy`, `decreasesBy`, `changesBy` (Column, IsPercentage, Value); `becomesTrue`, `becomesFalse`, `changes` (Column) |
+| Other conditions | `noPresenceOfData` (Duration); `onEveryEvent` (no arguments, only without a split) |
+| Occurrence | `everyTime`; `everyNthTime` (N, Duration) and `andStays` (Duration), which require a split and cannot follow `noPresenceOfData` |
+| Actions | `email` (To, Subject, Headline, Body, MessageLocale); `teamsMessage` (MessageLocale, RecipientEmail, Message, Headline) |
 
-For a simple-model rule, pass `--name`, optional `--description`, and `--model`
-with `stream`, `detection`, and `action` objects. The CLI sends the model to the
-[Activator remote MCP server](https://learn.microsoft.com/en-us/fabric/real-time-intelligence/mcp-remote-activator).
-The simple-model path accepts KQL Database sources only; it does not support
-Eventstream or workspace-event sources. Those sources use entity JSON instead.
-It supports email and Teams actions, not Fabric item invocation; use entity
-JSON to configure a Data Pipeline action.
-The server starts a new rule immediately. With `--stopped`, the CLI stops it
-after creation, so the rule can run briefly before the stop completes.
-Source-based listing and lookup follow split-event and attribute references as
-well as direct event references. ID lookup also supports a container fallback
-when that container has exactly one source and SourceEvent; ambiguous source
-bindings are not inferred.
+Validation runs before any service call and each error names the fix, for
+example:
 
-Use the KQL Database item path, not its containing Eventhouse path, so the
-source is bound to an exact database. The query interval must be between 60 and
-86,400 seconds.
-
-Choose exactly one mode: `--snapshot` for current-state data without a
-reasonable timestamp, or event-time ingestion with `--time-field`. The CLI
-generates start and end parameters covering the previous hour in UTC. When the
-query begins with a declaration, it must contain exactly two datetime
-parameters in start, end order. Without a declaration, the CLI prepends one
-for `startTime` and `endTime`. Pass `--query-parameters` to override the
-defaults or use a different declaration. The query must reference both time
-parameters for incremental querying.
-
-```powershell
-fab trigger create Operations.Workspace/Telemetry.KQLDatabase $entities `
-  --query 'declare query_parameters(startTime:datetime, endTime:datetime); Telemetry | where Timestamp between (startTime .. endTime) | project Timestamp, Value' `
-  --interval 300 `
-  --time-field Timestamp `
-  --ingestion-delay 120
+```text
+condition 'isGreaterThan' has unexpected argument 'Threshold'. Expected arguments: Column, Value.
+'increasesAbove' is a change function, which tracks each object's previous value, so it needs stream.splitColumn (the column that identifies each object). Set splitColumn, or use a state function such as isGreaterThan.
+action 'email' argument 'Headline' uses {Furnace}, but 'Furnace' isn't referenced by --source-query or the model. Columns available: FurnaceId, TemperatureC, Timestamp. Add it to the query's project list or fix the name.
 ```
 
-`update` accepts the same query, interval, and event-time options.
-`update --snapshot` removes event-time settings and query parameters. The CLI writes
-the public Fabric Kusto Database reference (`itemId`, `workspaceId`, and
-`itemType: KustoDatabase`). It omits `metadata`: the public source schema makes
-metadata optional and describes it for Queryset/Dashboard lineage, while some
-authoring guidance recommends empty metadata fields. An Eventhouse-only path
-is rejected because it does not identify which KQL Database to query.
+`--dry-run` runs the same checks, resolves the path and Activator without
+writing, and prints `Dry run: trigger '<name>' on '<path>' is valid; nothing was
+created.` followed by the summary built from the model.
 
-## Create a Power BI report trigger
-
-Power BI creation requires the Activator source query and matching
-`DatasetMetric` definition as inline JSON objects. The CLI validates their
-dataset linkage and basic shape, then serializes them into the source's
-string-valued `query.queryString` and `metricDefinition` fields. It does not
-derive a query from the report visual or verify that measure and dimension
-names exist in the semantic model; resolve those from the selected visual and
-model before creating the trigger.
-
-```powershell
-$powerBiQuery = Get-Content .\activator-query.json -Raw
-$metricDefinition = Get-Content .\metric-definition.json -Raw
-
-fab trigger create Sales.Workspace/Revenue.Report $entities `
-  --powerbi-query $powerBiQuery `
-  --metric-definition $metricDefinition `
-  --dataset-id 66666666-7777-4888-8999-aaaaaaaaaaaa `
-  --page-id ReportSection `
-  --visual-id 1234567890abcdef `
-  --measure-name Revenue `
-  --interval 300
-```
-
-The Power BI source is placed in a `pbiMetrics` container and includes report,
-page, visual, dataset, and measure lineage. `--dimension-value` is accepted
-only when that value appears in both query filters and the semantic-query
-filter in `metricDefinition`. Optional event-time settings use
-`--time-axis-filter-template` and `--ingestion-delay`.
-
-The public Power BI source schema and the Skills for Fabric working example
-support this payload shape, but report-visual query discovery is not part of
-this command. Power BI Activator export/readback can also be unavailable when
-PBI ALM export is disabled: a successful definition update is the persistence
-signal, while later list/get/update/delete operations still require a readable
-Activator definition and surface readback failures.
-
-## Create an Eventstream trigger
-
-The CLI adds an Activator destination to the Eventstream topology, then reads
-the service-generated source and `SourceEvent` from the target Activator
-definition. With exactly one output stream it is selected automatically; use
-`--eventstream-stream` when the Eventstream has multiple output streams:
-
-```powershell
-fab trigger create Operations.Workspace/Events.Eventstream $entities `
-  --eventstream-stream MainStream `
-  --stopped
-```
-
-The submitted topology preserves the other definition parts and existing
-destinations. An omitted destination ID is generated by the service during
-`updateDefinition`; successful readback showed a corresponding
-`eventstreamSource-v1` in the Activator. In isolated testing, that generated
-destination ID matched the source entity ID and the new destination reached
-`Running`. This ID relationship is observed behavior, not a documented
-service guarantee: the CLI verifies the binding and refuses to continue if it
-cannot establish the exact mapping. A failed or mismatched readback can leave
-the destination in the Eventstream, so inspect the topology before retrying.
-
-The Rule must include a supported action row. An isolated attempt with an empty
-`ActStep` was rejected by the service, and event payload delivery was not
-measured. `--stopped` leaves rule evaluation disabled; otherwise the Rule is
-created enabled. No separate publish endpoint was found—the topology update
-returned successfully and the destination reported `Running`.
-
-Deleting an Eventstream trigger removes only the destination whose generated
-ID and Activator target match the source entity. The CLI then removes its
-dedicated source and `SourceEvent` entities while preserving the Eventstream,
-Activator, unrelated destinations, and dependencies referenced by another
-rule. If either definition update fails, the command reports the partial
-operation; it does not claim rollback or atomicity.
+Workspace (Real-Time Hub), Eventstream, and Power BI sources, and pipeline or
+Fabric item actions, fail with "not supported by the SMAPI path yet" before any
+write. Activator converts SMAPI durations from seconds to milliseconds on the
+server; the `Occurrence` line shows the stored value so a unit mismatch is
+visible.
 
 ## Inspect and update
 
@@ -281,8 +177,7 @@ fab trigger delete Operations.Workspace --id 11111111-2222-4333-8444-55555555555
 ```
 
 `get` returns editable downstream entities with object-form
-`definition.instance` and resolved SourceEvent IDs. Create input uses the
-`$sourceEvent` placeholder; readback and update use the actual ID.
+`definition.instance` and resolved SourceEvent IDs.
 `update --input` accepts an inline JSON array of
 partial entities matched by `uniqueIdentifier`. Within each entity, object
 members use JSON Merge Patch semantics: omitted properties are unchanged,
@@ -310,23 +205,11 @@ the CLI does not claim atomic protection from concurrent definition edits.
 Deletion keeps the Activator item and protects dependencies still referenced
 by another rule. `delete` prompts for confirmation unless `--force` is used.
 
-## Source coverage and known blockers
+## Source coverage
 
-The agreed all-source goal is not reduced to this first verified create path.
-Creation is implemented for Real-Time Hub workspace events, KQL Databases, and
-caller-configured Power BI reports. Unsupported source families fail
-explicitly instead of creating guessed entities:
-
-| Source family | Status | Current blocker |
-|---|---|---|
-| Real-Time Hub workspace events | Create and source-setting update supported; management uses the stored workspace identity. | Other Real-Time Hub scopes require source-specific connection and permission contracts. |
-| Eventstream | Create and delete are supported through guarded topology readback; existing definition lookup and rule management are supported. | The generated destination-ID/source-ID match is observed, not a public guarantee, and event payload delivery was not measured. The command fails closed when readback cannot establish an exact destination-to-Activator mapping. |
-| KQL Database / Eventhouse | KQL Database create and source-setting update supported; exact source-item definition management is supported. | An Eventhouse-only path does not identify a KQL Database. |
-| Digital Twin Builder / Ontology | Existing definition management where an exact source-item ID is stored. | No verified public source entity payload is documented. |
-| Power BI / Report | Create supported when the caller provides a matching query and `DatasetMetric` definition; source settings can be edited with `--input` when readback is available. | The command does not derive or validate query semantics from report visuals or semantic-model metadata. Power BI Activator readback may fail when PBI ALM export is disabled. |
-| Queryset / Dashboard / Map | Existing definition management only when the source definition stores the exact artifact ID. | No verified Queryset/Dashboard/Map entity selector is documented; query text alone is not durable provenance. |
-| SQL / Warehouse | Not provisioned. | A public programmable source definition contract is not documented. |
-| Simulator | Not provisioned. | It has no ordinary backing artifact path. |
+This build creates triggers for KQL Database sources only, through the SMAPI
+path. `list`, `get`, `update`, `start`, `stop`, and `delete` manage existing
+rules for any source whose definition stores the exact source item ID.
 
 For general usage examples, see [Activator Trigger Examples](../examples/trigger_examples.md).
 For the public event-consumption definition shape, see [Consume events with Activator REST APIs](https://learn.microsoft.com/en-us/fabric/real-time-hub/consume-events-activator-rest-api)

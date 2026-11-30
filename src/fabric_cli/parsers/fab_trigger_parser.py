@@ -31,49 +31,53 @@ def register_parser(subparsers: _SubParsersAction) -> None:
         "create",
         help="Create one trigger for a supported source.",
         epilog=(
-            "Check the source table's columns before writing a KQL query. "
-            "A successful create persists the trigger and reports its source and state."
+            "-i/--input is a SMAPI model: {name, description, stream {splitColumn, "
+            "filters}, detection {condition, occurrence}, action {actionType, "
+            "arguments}}. Duration arguments take seconds or 30s/10m/1h30m/1d. "
+            "--source-params (-P) keys for a KQL Database: interval, timeField, "
+            "queryParameters, ingestionDelay; without timeField the query runs as "
+            "written (snapshot). Only KQL Database sources and email/teamsMessage "
+            "actions are supported. The model is validated before any service call; "
+            "create then reads the persisted trigger back and prints its source, "
+            "split, condition, occurrence, action and state. Triggers start running "
+            "unless --stopped is given. Use --dry-run to run every check without "
+            "writing anything."
         ),
     )
+    create_parser.add_argument("path", type=fabric_path, help="KQL Database item path.")
     create_parser.add_argument(
-        "path", type=fabric_path, help="Workspace or source artifact path."
+        "-i",
+        "--input",
+        dest="input",
+        required=True,
+        help="SMAPI model JSON: inline, a file path, or @file.",
     )
     create_parser.add_argument(
-        "entities_json",
-        nargs="?",
-        help="Inline JSON array of rule, view, and action entities.",
-    )
-    create_parser.add_argument("--name", help="Rule name for a simple-model trigger.")
-    create_parser.add_argument(
-        "--description", help="Description for a simple-model trigger."
+        "--source-query",
+        help="KQL query; inline, a file path, or @file.",
     )
     create_parser.add_argument(
-        "--model", help="Inline JSON simple model with stream, detection and action."
+        "-P",
+        "--source-params",
+        action="append",
+        default=[],
+        help=(
+            "Source settings as key=value[,key=value], a JSON object or @file; "
+            "repeatable."
+        ),
     )
     create_parser.add_argument(
         "--activator", type=fabric_path, help="Activator item path to reuse or create."
     )
     create_parser.add_argument(
-        "--event-type",
-        action="append",
-        dest="event_types",
-        help="Real-Time Hub workspace event type; repeat for multiple types.",
-    )
-    create_parser.add_argument(
-        "--event-group-type",
-        default="Microsoft.Fabric.WorkspaceEvents",
-        help="Real-Time Hub event group (default: Microsoft.Fabric.WorkspaceEvents).",
-    )
-    _add_kql_source_arguments(create_parser)
-    _add_powerbi_source_arguments(create_parser)
-    create_parser.add_argument(
-        "--eventstream-stream",
-        help="Eventstream output stream name; required when the topology has multiple streams.",
-    )
-    create_parser.add_argument(
         "--stopped",
         action="store_true",
-        help="Stop the trigger after creation; simple-model triggers briefly run first.",
+        help="Stop the trigger after creation; the service starts it first, briefly.",
+    )
+    create_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Validate and print the summary without writing anything.",
     )
     create_parser.set_defaults(
         func=lazy_command(_trigger_module_path, "create_command")
@@ -171,34 +175,6 @@ def _add_kql_source_arguments(parser, update: bool = False) -> None:
             if not update
             else "Remove KQL event-time settings and use snapshot query mode."
         ),
-    )
-
-
-def _add_powerbi_source_arguments(parser) -> None:
-    parser.add_argument(
-        "--powerbi-query",
-        dest="powerbi_query_json",
-        help="Inline JSON object for the Activator Power BI source query.",
-    )
-    parser.add_argument(
-        "--metric-definition",
-        dest="metric_definition_json",
-        help="Inline JSON DatasetMetric definition matching --powerbi-query.",
-    )
-    parser.add_argument(
-        "--dataset-id",
-        help="Power BI semantic model ID used by the report visual.",
-    )
-    parser.add_argument("--page-id", help="Report page ID for the selected visual.")
-    parser.add_argument("--visual-id", help="Selected report visual ID.")
-    parser.add_argument("--measure-name", help="Display name of the selected measure.")
-    parser.add_argument(
-        "--dimension-value",
-        help="Optional personalized dimension value represented in both filters.",
-    )
-    parser.add_argument(
-        "--time-axis-filter-template",
-        help="Optional Power BI event-time filter template.",
     )
 
 

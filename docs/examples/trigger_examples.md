@@ -26,27 +26,29 @@ fab trigger get Operations.Workspace `
 
 ## Create, update, and control a rule
 
-Pass the downstream rule, views, and action dependencies as positional inline
-JSON. For a workspace Real-Time Hub trigger, select one or more event types.
-The CLI starts the rule after creation unless `--stopped` is used.
+Describe the rule as a SMAPI model (see the
+[command reference](../commands/trigger.md#smapi-models)) and create it on a KQL
+Database. Check it first with `--dry-run`; the rule starts after creation
+unless `--stopped` is used.
 
 ```powershell
-$entities = Get-Content .\trigger-entities.json -Raw
-fab trigger create Operations.Workspace $entities `
-  --event-type Microsoft.Fabric.ItemCreateSucceeded `
-  --activator Operations.Workspace/Alerts.Reflex `
-  --stopped
+fab trigger create Plant.Workspace/Plant.KQLDatabase -i furnace.json `
+  --source-query 'FurnaceReadings | project Timestamp, FurnaceId, TemperatureC' `
+  --source-params interval=5m,timeField=Timestamp --dry-run
 
-fab trigger update Operations.Workspace `
+fab trigger create Plant.Workspace/Plant.KQLDatabase -i furnace.json `
+  --source-query 'FurnaceReadings | project Timestamp, FurnaceId, TemperatureC' `
+  --source-params interval=5m,timeField=Timestamp `
+  --activator Plant.Workspace/Alerts.Reflex
+
+fab trigger update Plant.Workspace/Plant.KQLDatabase `
   --id 11111111-2222-4333-8444-555555555555 `
   --input '[{"uniqueIdentifier":"11111111-2222-4333-8444-555555555555","payload":{"description":null}}]'
 
-fab trigger start Operations.Workspace --id 11111111-2222-4333-8444-555555555555
-fab trigger stop Operations.Workspace --id 11111111-2222-4333-8444-555555555555
-fab trigger delete Operations.Workspace --id 11111111-2222-4333-8444-555555555555 --force
+fab trigger stop Plant.Workspace/Plant.KQLDatabase --id 11111111-2222-4333-8444-555555555555
+fab trigger start Plant.Workspace/Plant.KQLDatabase --id 11111111-2222-4333-8444-555555555555
+fab trigger delete Plant.Workspace/Plant.KQLDatabase --id 11111111-2222-4333-8444-555555555555 --force
 ```
 
-The `--input` flag itself accepts inline JSON; using `Get-Content -Raw` here
-only captures the content for a PowerShell variable. Source-specific create
-coverage and unverified provisioning blockers are listed in the
-[command reference](../commands/trigger.md#source-coverage-and-known-blockers).
+Create coverage is listed in the
+[command reference](../commands/trigger.md#source-coverage).

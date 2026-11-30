@@ -251,7 +251,7 @@ def test_trigger_create_generates_source_and_source_event(monkeypatch):
         activator=None,
     )
 
-    fab_trigger.create_command.__wrapped__.__wrapped__(args)
+    fab_trigger._create_entity_trigger(args)
 
     entities = written["entities"]
     source = next(
@@ -405,7 +405,7 @@ def test_trigger_create_for_kql_database_uses_database_workspace(monkeypatch):
         activator=None,
     )
 
-    fab_trigger.create_command.__wrapped__.__wrapped__(args)
+    fab_trigger._create_entity_trigger(args)
 
     assert written["source_workspace"] is workspace
     source = next(
@@ -528,7 +528,7 @@ def test_trigger_create_for_report_uses_matching_powerbi_metric(monkeypatch):
         activator=None,
     )
 
-    fab_trigger.create_command.__wrapped__.__wrapped__(args)
+    fab_trigger._create_entity_trigger(args)
 
     container = next(
         entity for entity in written["entities"] if entity.get("type") == "container-v1"
@@ -688,111 +688,6 @@ def test_kql_create_preserves_explicit_query_parameters():
     )
     assert settings["query"] == query
     assert settings["query_parameters"] == parameters
-
-
-@pytest.mark.parametrize("eventstream", [False, True])
-def test_smapi_rejects_non_kql_sources_before_creating_activator(
-    monkeypatch, eventstream
-):
-    workspace = _workspace()
-    source = (
-        Item(
-            "Events",
-            "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
-            workspace,
-            str(ItemType.EVENTSTREAM),
-        )
-        if eventstream
-        else workspace
-    )
-    monkeypatch.setattr(fab_trigger, "_resolve_source", lambda path: source)
-
-    def unexpected_destination(*args, **kwargs):
-        pytest.fail("A destination must not be created for an unsupported source")
-
-    monkeypatch.setattr(
-        fab_trigger, "_resolve_or_create_destination", unexpected_destination
-    )
-    args = Namespace(
-        path="source",
-        entities_json=None,
-        name="Rule",
-        description=None,
-        model=json.dumps({"stream": {}, "detection": {}, "action": {}}),
-    )
-    with pytest.raises(FabricCLIError, match="require a KQL Database source"):
-        fab_trigger._create_smapi_trigger(args)
-
-
-def test_smapi_create_uses_generated_kql_source_and_short_output(monkeypatch):
-    from fabric_cli.client import fab_api_trigger_mcp
-
-    workspace = _workspace()
-    database = Item(
-        "Telemetry",
-        "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
-        workspace,
-        str(ItemType.KQL_DATABASE),
-    )
-    activator = Item(
-        "Alerts",
-        "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
-        workspace,
-        str(ItemType.REFLEX),
-    )
-    captured = {}
-    monkeypatch.setattr(fab_trigger, "_resolve_source", lambda path: database)
-    monkeypatch.setattr(
-        fab_trigger,
-        "_resolve_or_create_destination",
-        lambda *args, **kwargs: (activator, False),
-    )
-
-    def create_rule(
-        workspace_id, artifact_id, name, description, source, model, stopped
-    ):
-        captured.update(
-            workspace_id=workspace_id,
-            artifact_id=artifact_id,
-            source=source,
-            model=model,
-            stopped=stopped,
-        )
-        return {"ruleId": "rule-id"}
-
-    monkeypatch.setattr(fab_api_trigger_mcp, "create_rule", create_rule)
-    monkeypatch.setattr(
-        fab_trigger,
-        "_print_write_result",
-        lambda args, verb, source, details: captured.update(details=details),
-    )
-    fab_trigger._create_smapi_trigger(
-        Namespace(
-            path="Telemetry.KQLDatabase",
-            name="Alert",
-            description="Test",
-            model=json.dumps({"stream": {}, "detection": {}, "action": {}}),
-            entities_json=None,
-            activator="Alerts.Reflex",
-            query="Telemetry | where Timestamp between (startTime .. endTime)",
-            interval=300,
-            time_field="Timestamp",
-            query_parameters_json=None,
-            ingestion_delay=None,
-            snapshot=False,
-            stopped=True,
-        )
-    )
-    assert captured["workspace_id"] == workspace.id
-    assert captured["artifact_id"] == activator.id
-    assert captured["source"]["eventhouseItem"]["itemId"] == database.id
-    assert [item["type"] for item in captured["source"]["queryParameters"]] == [
-        "DURATION_START",
-        "DURATION_END",
-    ]
-    assert captured["stopped"] is True
-    assert captured["details"]["id"] == "rule-id"
-    assert captured["details"]["state"] == "Stopped"
 
 
 def test_smapi_create_stops_only_after_rule_is_created(monkeypatch):
@@ -1145,7 +1040,7 @@ def test_trigger_write_rejects_unconfirmed_async_completion(monkeypatch):
         ["get", r"Ops.Workspace\Plant.KQLDatabase"],
         ["dir", r"Ops.Workspace\Plant.KQLDatabase"],
         ["trigger", "list", r"Ops.Workspace\Plant.KQLDatabase"],
-        ["trigger", "create", r"Ops.Workspace\Plant.KQLDatabase", "[]"],
+        ["trigger", "create", r"Ops.Workspace\Plant.KQLDatabase", "--input", "{}"],
         ["trigger", "list", "Ops.Workspace", "--activator", r"Ops.Workspace\A.Reflex"],
         [
             "trigger",
@@ -1170,13 +1065,22 @@ def test_fabric_path_keeps_escaped_slash_in_name():
     assert args.path == r"Ops\/Production.Workspace"
 
 
-def test_trigger_create_help_neutrally_mentions_source_schema(capsys):
+def test_trigger_create_help_describes_smapi_surface(capsys):
     parser, _ = create_parser_and_subparsers()
     with pytest.raises(SystemExit) as exc:
         parser.parse_args(["trigger", "create", "--help"])
     assert exc.value.code == 0
     help_text = capsys.readouterr().out
-    assert "source table's columns" in help_text
+    for option in ("--input", "--source-query", "--source-params", "--dry-run"):
+        assert option in help_text
+    for removed in (
+        "--model",
+        "--event-type",
+        "--powerbi-query",
+        "--interval",
+        "--name",
+    ):
+        assert removed not in help_text
     assert "definition.parts" not in help_text
 
 
@@ -1186,59 +1090,17 @@ def test_trigger_parser_exposes_seven_verbs_and_inline_inputs():
         [
             "trigger",
             "create",
-            "Operations.Workspace",
-            "[]",
-            "--event-type",
-            "Microsoft.Fabric.ItemCreateSucceeded",
-            "--stopped",
-        ]
-    )
-    kql_args = parser.parse_args(
-        [
-            "trigger",
-            "create",
-            "Operations.Telemetry.KQLDatabase",
-            "[]",
-            "--query",
+            "Operations.Workspace/Telemetry.KQLDatabase",
+            "-i",
+            "{}",
+            "--source-query",
             "Table | project Timestamp",
-            "--interval",
-            "300",
-            "--time-field",
-            "Timestamp",
-            "--query-parameters",
-            '[{"name":"start","type":"DURATION_START","value":"2026-01-01T00:00:00Z"},{"name":"end","type":"DURATION_END","value":"2026-01-01T00:05:00Z"}]',
-        ]
-    )
-    powerbi_args = parser.parse_args(
-        [
-            "trigger",
-            "create",
-            "Operations.Revenue.Report",
-            "[]",
-            "--powerbi-query",
-            "{}",
-            "--metric-definition",
-            "{}",
-            "--dataset-id",
-            "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
-            "--page-id",
-            "ReportSection",
-            "--visual-id",
-            "visual",
-            "--measure-name",
-            "Revenue",
-            "--interval",
-            "300",
-        ]
-    )
-    eventstream_args = parser.parse_args(
-        [
-            "trigger",
-            "create",
-            "Operations.Events.Eventstream",
-            "[]",
-            "--eventstream-stream",
-            "MainStream",
+            "-P",
+            "interval=5m,timeField=Timestamp",
+            "--source-params",
+            "ingestionDelay=30",
+            "--stopped",
+            "--dry-run",
         ]
     )
     update_args = parser.parse_args(
@@ -1264,18 +1126,14 @@ def test_trigger_parser_exposes_seven_verbs_and_inline_inputs():
         "start",
         "stop",
     }
-    assert create_args.entities_json == "[]"
-    assert create_args.event_types == ["Microsoft.Fabric.ItemCreateSucceeded"]
+    assert create_args.input == "{}"
+    assert create_args.source_query == "Table | project Timestamp"
+    assert create_args.source_params == [
+        "interval=5m,timeField=Timestamp",
+        "ingestionDelay=30",
+    ]
     assert create_args.stopped is True
-    assert kql_args.query == "Table | project Timestamp"
-    assert kql_args.interval == 300
-    assert kql_args.time_field == "Timestamp"
-    assert kql_args.query_parameters_json.startswith("[")
-    assert powerbi_args.powerbi_query_json == "{}"
-    assert powerbi_args.metric_definition_json == "{}"
-    assert powerbi_args.dataset_id == "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
-    assert powerbi_args.interval == 300
-    assert eventstream_args.eventstream_stream == "MainStream"
+    assert create_args.dry_run is True
     assert update_args.patch_json == "[]"
     assert update_args.search_workspace == ["Other.Workspace"]
 
@@ -2060,7 +1918,7 @@ def test_eventstream_create_writes_service_entities_and_disabled_rule(monkeypatc
         activator=None,
     )
 
-    fab_trigger.create_command.__wrapped__.__wrapped__(args)
+    fab_trigger._create_entity_trigger(args)
 
     rule = next(
         entity for entity in written["entities"] if fab_trigger._is_rule_entity(entity)
@@ -2115,7 +1973,7 @@ def test_eventstream_create_reports_partial_new_activator(monkeypatch):
     )
 
     with pytest.raises(FabricCLIError) as error:
-        fab_trigger.create_command.__wrapped__.__wrapped__(
+        fab_trigger._create_entity_trigger(
             Namespace(
                 path="Operations.Workspace/Events.Eventstream",
                 entities_json=json.dumps(_trigger_entities()),
@@ -2301,3 +2159,349 @@ def test_eventstream_delete_rejects_destination_for_different_activator(monkeypa
 
     with pytest.raises(FabricCLIError, match="does not target the selected Activator"):
         fab_trigger._remove_eventstream_destination(Namespace(), match)
+
+
+def _smapi_argument(name, value, column=False):
+    value_type = (
+        "number"
+        if isinstance(value, (int, float)) and not isinstance(value, bool)
+        else "array" if isinstance(value, list) else "string"
+    )
+    return {
+        "name": name,
+        "isColumnReference": column,
+        "value": {"type": value_type, "value": value},
+    }
+
+
+def _smapi_model(**overrides):
+    model = {
+        "name": "Furnace too hot",
+        "description": "Per furnace",
+        "stream": {"splitColumn": "FurnaceId", "filters": []},
+        "detection": {
+            "condition": {
+                "conditionType": "isGreaterThan",
+                "arguments": [
+                    _smapi_argument("Column", "TemperatureC", column=True),
+                    _smapi_argument("Value", 90),
+                ],
+            },
+            "occurrence": {
+                "occurrenceType": "andStays",
+                "arguments": [_smapi_argument("Duration", "10m")],
+            },
+        },
+        "action": {
+            "actionType": "email",
+            "arguments": [
+                _smapi_argument("To", ["ops@contoso.com"]),
+                _smapi_argument("Subject", "Furnace hot"),
+                _smapi_argument("Headline", "Furnace {FurnaceId} is hot"),
+                _smapi_argument("Body", "Temperature {TemperatureC}"),
+                _smapi_argument("MessageLocale", "en-us"),
+            ],
+        },
+    }
+    model.update(overrides)
+    return model
+
+
+def _smapi_args(**overrides):
+    values = {
+        "path": "Operations.Workspace/Plant.KQLDatabase",
+        "input": json.dumps(_smapi_model()),
+        "source_query": (
+            "FurnaceReadings | where Timestamp between (startTime .. endTime) "
+            "| project Timestamp, FurnaceId, TemperatureC"
+        ),
+        "source_params": ["interval=5m,timeField=Timestamp"],
+        "activator": None,
+        "stopped": False,
+        "dry_run": False,
+        "output_format": "text",
+    }
+    values.update(overrides)
+    return Namespace(**values)
+
+
+def _smapi_database():
+    return Item(
+        "Plant",
+        "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+        _workspace(),
+        str(ItemType.KQL_DATABASE),
+    )
+
+
+def _persisted_smapi_entities(database, period_ms):
+    rule = copy.deepcopy(_trigger_entities()[0])
+    rule["payload"]["name"] = "Furnace too hot"
+    rule["payload"]["definition"]["instance"]["steps"] += [
+        {
+            "name": "ScalarDetectStep",
+            "id": "44444444-4444-4444-8444-444444444444",
+            "rows": [
+                {
+                    "name": "NumberValueCondition",
+                    "kind": "NumberValueCondition",
+                    "arguments": [
+                        {"name": "op", "type": "string", "value": "IsGreaterThan"},
+                        {"name": "threshold", "type": "number", "value": 90},
+                    ],
+                },
+                {
+                    "name": "SustainedPeriodOption",
+                    "kind": "SustainedPeriodOption",
+                    "arguments": [
+                        {"name": "period", "type": "timeSpan", "value": period_ms}
+                    ],
+                },
+            ],
+        },
+        {
+            "name": "ActStep",
+            "id": "55555555-5555-4555-8555-555555555555",
+            "rows": [
+                {
+                    "name": "EmailBinding",
+                    "kind": "EmailMessage",
+                    "arguments": [
+                        {
+                            "name": "sentTo",
+                            "type": "array",
+                            "values": [{"type": "string", "value": "ops@contoso.com"}],
+                        },
+                        {
+                            "name": "subject",
+                            "type": "array",
+                            "values": [{"type": "string", "value": "Furnace hot"}],
+                        },
+                    ],
+                }
+            ],
+        },
+    ]
+    return fab_trigger._build_kql_source_entities(
+        [rule],
+        database,
+        "FurnaceReadings",
+        300,
+        [],
+        None,
+        None,
+        True,
+        set(),
+    )
+
+
+def _patch_smapi_service(monkeypatch, database, activator, is_new=True):
+    from fabric_cli.client import fab_api_trigger_mcp
+
+    output = {}
+    monkeypatch.setattr(fab_trigger, "_resolve_source", lambda path: database)
+    monkeypatch.setattr(
+        fab_trigger,
+        "_resolve_or_create_destination",
+        lambda *args, **kwargs: (activator, is_new),
+    )
+    monkeypatch.setattr(
+        fab_trigger.fab_ui,
+        "print_output_format",
+        lambda *args, **kwargs: output.update(kwargs),
+    )
+    return fab_api_trigger_mcp, output
+
+
+def test_smapi_dry_run_validates_and_summarizes_without_writing(monkeypatch):
+    database = _smapi_database()
+    planned = Item("Furnace too hot", None, database.workspace, str(ItemType.REFLEX))
+    mcp, output = _patch_smapi_service(monkeypatch, database, planned)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("A dry run must not write anything")
+
+    monkeypatch.setattr(mcp, "create_rule", unexpected)
+    monkeypatch.setattr(fab_trigger, "_create_activator_item", unexpected)
+
+    fab_trigger.create_command.__wrapped__.__wrapped__(_smapi_args(dry_run=True))
+
+    lines = output["message"].splitlines()
+    assert lines[0] == (
+        f"Dry run: trigger 'Furnace too hot' on '{database.path}' is valid; "
+        "nothing was created."
+    )
+    assert f"  Activator:  {planned.path} (new)" in lines
+    assert "  Source:     kqlSource-v1, every 5m, time field Timestamp" in lines
+    assert "  Split:      FurnaceId" in lines
+    assert "  Condition:  isGreaterThan(Column=TemperatureC, Value=90)" in lines
+    assert "  Occurrence: andStays(Duration=10m)" in lines
+    assert any(
+        line.startswith("  Action:     email: To ops@contoso.com") for line in lines
+    )
+    assert lines[-1] == "  State:      Running once created"
+
+
+@pytest.mark.parametrize("output_format", ["text", "json"])
+def test_smapi_create_sends_seconds_and_prints_verified_readback(
+    monkeypatch, output_format
+):
+    database = _smapi_database()
+    activator = Item(
+        "Alerts",
+        "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+        database.workspace,
+        str(ItemType.REFLEX),
+    )
+    mcp, output = _patch_smapi_service(monkeypatch, database, activator, False)
+    captured = {}
+
+    def create_rule(
+        workspace_id, artifact_id, name, description, source, model, stopped
+    ):
+        captured.update(name=name, source=source, model=model, stopped=stopped)
+        return {"ruleId": "11111111-1111-4111-8111-111111111111"}
+
+    monkeypatch.setattr(mcp, "create_rule", create_rule)
+    monkeypatch.setattr(
+        fab_trigger,
+        "_load_entities",
+        lambda args, item: (_persisted_smapi_entities(database, 600_000), []),
+    )
+
+    fab_trigger.create_command.__wrapped__.__wrapped__(
+        _smapi_args(output_format=output_format)
+    )
+
+    assert captured["name"] == "Furnace too hot"
+    assert "name" not in captured["model"]
+    assert captured["model"]["detection"]["occurrence"]["arguments"] == [
+        {
+            "name": "Duration",
+            "isColumnReference": False,
+            "value": {"type": "number", "value": 600},
+        }
+    ]
+    assert captured["source"]["runSettings"]["executionIntervalInSeconds"] == 300
+    assert captured["source"]["eventTimeSettings"] == {"timeFieldName": "Timestamp"}
+    assert captured["stopped"] is False
+    if output_format == "json":
+        data = output["data"]
+        assert data["verified"] is True
+        assert data["summary"]["occurrence"] == (
+            "SustainedPeriodOption(period=10m (600000ms))"
+        )
+        assert data["model"] == captured["model"]
+        return
+    lines = output["message"].splitlines()
+    assert lines[0] == (
+        "Created trigger 'Furnace too hot' (ID 11111111-1111-4111-8111-111111111111) "
+        f"on '{database.path}' - running."
+    )
+    assert "  Condition:  NumberValueCondition(op=IsGreaterThan, threshold=90)" in lines
+    assert "  Occurrence: SustainedPeriodOption(period=10m (600000ms))" in lines
+    assert (
+        "  Action:     EmailMessage: sentTo ops@contoso.com; subject "
+        '"Furnace hot"' in lines
+    )
+    assert lines[-1] == "  State:      Running (verified from persisted definition)"
+
+
+@pytest.mark.parametrize(
+    "path, label",
+    [
+        ("Operations.Workspace/Events.Eventstream", "Eventstream sources"),
+        ("Operations.Workspace/Revenue.Report", "Power BI report sources"),
+        ("Operations.Workspace", "Workspace (Real-Time Hub) event sources"),
+    ],
+)
+def test_smapi_non_kql_sources_fail_before_service_calls(monkeypatch, path, label):
+    monkeypatch.setattr(
+        fab_trigger,
+        "_resolve_source",
+        lambda path: pytest.fail("Unsupported sources must fail before lookup"),
+    )
+    with pytest.raises(FabricCLIError) as error:
+        fab_trigger.create_command.__wrapped__.__wrapped__(_smapi_args(path=path))
+    assert error.value.message.startswith(
+        f"{label} are not supported by the SMAPI path yet."
+    )
+
+
+@pytest.mark.parametrize(
+    "overrides, expected",
+    [
+        (
+            {"source_params": ["interval=5m,snapshot=true"]},
+            "--source-params snapshot is not valid for a KQL Database source. Use: "
+            "interval, timeField, queryParameters, ingestionDelay",
+        ),
+        (
+            {"source_params": ["timeField=Timestamp"]},
+            "--source-params interval must be an integer from 60 through 86400",
+        ),
+        (
+            {"source_query": "FurnaceReadings | project Timestamp, FurnaceId"},
+            "the query must filter on its time window, but it does not reference "
+            "startTime, endTime. Add '| where Timestamp between (startTime .. "
+            "endTime)'",
+        ),
+        (
+            {"source_params": ["interval=soon"]},
+            "--source-params interval must be seconds",
+        ),
+        (
+            {
+                "input": json.dumps(
+                    _smapi_model(action={"actionType": "runPipeline", "arguments": []})
+                )
+            },
+            "actionType 'runPipeline' (pipeline and Fabric item actions) is not "
+            "supported by the SMAPI path yet",
+        ),
+    ],
+)
+def test_smapi_create_rejects_bad_input_before_service_calls(
+    monkeypatch, overrides, expected
+):
+    monkeypatch.setattr(
+        fab_trigger,
+        "_resolve_source",
+        lambda path: pytest.fail("Invalid input must fail before lookup"),
+    )
+    with pytest.raises(FabricCLIError) as error:
+        fab_trigger.create_command.__wrapped__.__wrapped__(_smapi_args(**overrides))
+    assert expected in error.value.message
+
+
+def test_smapi_snapshot_mode_and_file_inputs(monkeypatch, tmp_path):
+    database = _smapi_database()
+    planned = Item("Furnace too hot", None, database.workspace, str(ItemType.REFLEX))
+    _, output = _patch_smapi_service(monkeypatch, database, planned)
+    model_file = tmp_path / "model.json"
+    model_file.write_text(json.dumps(_smapi_model()), encoding="utf-8")
+    params_file = tmp_path / "params.json"
+    params_file.write_text(json.dumps({"interval": 120}), encoding="utf-8")
+
+    fab_trigger.create_command.__wrapped__.__wrapped__(
+        _smapi_args(
+            input=f"@{model_file}",
+            source_params=[f"@{params_file}"],
+            dry_run=True,
+            output_format="json",
+        )
+    )
+
+    data = output["data"]
+    assert data["dryRun"] is True
+    assert "eventTimeSettings" not in data["sourceSettings"]
+    assert data["sourceSettings"]["queryParameters"] == []
+    assert data["sourceSettings"]["runSettings"] == {"executionIntervalInSeconds": 120}
+
+
+@pytest.mark.parametrize(
+    "value, rendered",
+    [(600_000, "10m (600000ms)"), (600_000.0, "10m (600000ms)"), (600.0, "600ms")],
+)
+def test_persisted_durations_keep_raw_milliseconds_visible(value, rendered):
+    assert fab_trigger._format_duration_ms(value) == rendered

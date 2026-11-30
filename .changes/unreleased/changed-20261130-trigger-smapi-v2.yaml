@@ -1,0 +1,4 @@
+kind: changed
+body: Make fab trigger create SMAPI-only with -i/--input, --source-query, --source-params and --dry-run, validating the model locally with fix-it messages, accepting human durations, and printing a summary verified from the persisted definition.
+custom:
+  Author: niallegan_microsoft

@@ -6,6 +6,7 @@
 import base64
 import copy
 import json
+import os
 import re
 import uuid
 from argparse import Namespace
@@ -21,6 +22,7 @@ from fabric_cli.core.fab_exceptions import FabricCLIError
 from fabric_cli.core.fab_types import ItemType, format_mapping
 from fabric_cli.core.hiearchy.fab_hiearchy import FabricElement, Item, Workspace
 from fabric_cli.errors import ErrorMessages
+from fabric_cli.utils import fab_trigger_smapi as smapi
 from fabric_cli.utils import fab_ui
 from fabric_cli.utils.fab_trigger_definition import (
     apply_entity_updates,
@@ -90,13 +92,18 @@ _SOURCE_PROVISIONING_BLOCKERS = {
 @handle_exceptions()
 @set_command_context()
 def create_command(args: Namespace) -> None:
-    if getattr(args, "model", None) is not None:
+    try:
         _create_smapi_trigger(args)
-        return
+    except FabricCLIError as ex:
+        ex.message = _create_option_names(ex.message)
+        ex.args = (_create_option_names(str(ex.args[0])), *ex.args[1:])
+        raise
+
+
+def _create_entity_trigger(args: Namespace) -> None:
+    """Create from a timeSeriesView entity array (not exposed by this build's parser)."""
     if not getattr(args, "entities_json", None):
-        raise _invalid_input("Supply entity JSON or --model.")
-    if getattr(args, "name", None) or getattr(args, "description", None):
-        raise _invalid_input("--name and --description require --model.")
+        raise _invalid_input("Supply entity JSON.")
     source = _resolve_source(args.path)
     event_types: list[str] | None = None
     tenant_id: str | None = None
@@ -338,48 +345,152 @@ def create_command(args: Namespace) -> None:
 
 
 def _create_smapi_trigger(args: Namespace) -> None:
-    from fabric_cli.client.fab_api_trigger_mcp import create_rule
+    """Create one rule from a SMAPI model through the Activator MCP server."""
+    from fabric_cli.client import fab_api_trigger_mcp
 
-    if getattr(args, "entities_json", None) is not None:
-        raise _invalid_input("Use either entity JSON or --model, not both.")
-    name = getattr(args, "name", None)
-    if not isinstance(name, str) or not name.strip():
-        raise _invalid_input("--name is required with --model.")
-    description = getattr(args, "description", None) or name
-    if not isinstance(description, str) or not description.strip():
-        raise _invalid_input("--description must be non-empty.")
-    model = _parse_json_object(args.model, "--model")
-    if any(
-        not isinstance(model.get(key), dict)
-        for key in ("stream", "detection", "action")
-    ):
-        raise _invalid_input("--model requires stream, detection, and action objects.")
+    dry_run = bool(getattr(args, "dry_run", False))
+    stopped = bool(getattr(args, "stopped", False))
+    _reject_unsupported_smapi_path(args.path)
+    params = _parse_source_params(getattr(args, "source_params", None) or [])
+    unknown = sorted(set(params) - set(_SMAPI_KQL_PARAMS))
+    if unknown:
+        raise _invalid_input(
+            f"--source-params {', '.join(unknown)} is not valid for a KQL Database source. Use: "
+            + ", ".join(_SMAPI_KQL_PARAMS)
+            + "."
+        )
+    for attribute in _SMAPI_KQL_PARAMS.values():
+        setattr(args, attribute, None)
+    for key, value in params.items():
+        setattr(args, _SMAPI_KQL_PARAMS[key], _source_param_value(key, value))
+    source_query = getattr(args, "source_query", None)
+    args.query = (
+        _read_inline_or_file(source_query, "--source-query")
+        if source_query is not None
+        else None
+    )
+    raw_model = getattr(args, "input", None)
+    if raw_model is None:
+        raise _invalid_input("-i/--input is required.")
+    model_value = _parse_json_value(
+        _read_inline_or_file(raw_model, "--input"), "--input"
+    )
+    try:
+        name, description, model = smapi.validate_model(model_value, args.query)
+    except smapi.SmapiModelError as ex:
+        raise _invalid_input(str(ex)) from ex
+    args.snapshot = args.time_field is None
+    settings = _validate_kql_source_settings(args)
+    _require_time_parameter_references(settings)
+
     source = _resolve_source(args.path)
     if not isinstance(source, Item) or source.item_type != ItemType.KQL_DATABASE:
-        raise _invalid_input("Simple-model triggers require a KQL Database source.")
-    if (
-        getattr(args, "event_types", None)
-        or getattr(args, "event_group_type", "Microsoft.Fabric.WorkspaceEvents")
-        != "Microsoft.Fabric.WorkspaceEvents"
-        or _has_powerbi_source_options(args)
-        or _has_eventstream_source_options(args)
-    ):
-        raise _invalid_input("Simple-model triggers only support KQL source options.")
-    settings = _validate_kql_source_settings(args)
+        raise _invalid_input(_smapi_unsupported_source_message(source))
     target, is_new = _resolve_or_create_destination(
         args, source.workspace, name, existing=False
     )
+    if not source.id or not source.workspace.id:
+        raise _invalid_input("The KQL Database must have workspace and item IDs.")
+    payload = _smapi_source_payload(source, settings)
+    planned: dict[str, Any] = {
+        "id": None,
+        "name": name,
+        "description": description,
+        "state": "Stopped" if stopped else "Running",
+        "activator": {"id": target.id, "path": target.path},
+        "sourceType": "kqlSource-v1",
+        "sourceSettings": payload,
+        "model": model,
+        "summary": smapi.summarize_model(model),
+    }
+    if dry_run:
+        if is_new:
+            planned["activator"]["new"] = True
+        planned["dryRun"] = True
+        _print_write_result(args, "Validated", source, planned, include_summary=True)
+        return
+
     if is_new:
         target = _create_activator_item(args, target)
-    if (
-        not target.id
-        or not target.workspace.id
-        or not source.id
-        or not source.workspace.id
-    ):
+    if not target.id or not target.workspace.id:
+        raise _invalid_input("The Activator must have workspace and item IDs.")
+    result = fab_api_trigger_mcp.create_rule(
+        target.workspace.id,
+        target.id,
+        name,
+        description,
+        payload,
+        model,
+        stopped=stopped,
+    )
+    planned["id"] = result["ruleId"]
+    planned["activator"] = {"id": target.id, "path": target.path}
+    details = _read_back_smapi_trigger(args, target, source, planned)
+    _print_write_result(args, "Created", source, details, include_summary=True)
+
+
+_SMAPI_KQL_PARAMS = {
+    "interval": "interval",
+    "timeField": "time_field",
+    "queryParameters": "query_parameters_json",
+    "ingestionDelay": "ingestion_delay",
+}
+_SMAPI_UNSUPPORTED_SUFFIXES = {
+    ".workspace": "Workspace (Real-Time Hub) event sources",
+    ".eventstream": "Eventstream sources",
+    ".report": "Power BI report sources",
+    ".semanticmodel": "Power BI semantic model sources",
+    ".eventhouse": "Eventhouse paths (select the .KQLDatabase item)",
+}
+
+
+def _reject_unsupported_smapi_path(path: str) -> None:
+    last = re.split(r"(?<!\\)/", str(path).rstrip("/"))[-1].lower()
+    for suffix, label in _SMAPI_UNSUPPORTED_SUFFIXES.items():
+        if last.endswith(suffix):
+            raise _invalid_input(
+                f"{label} are not supported by the SMAPI path yet. Use a "
+                "<workspace>.Workspace/<database>.KQLDatabase path."
+            )
+
+
+def _smapi_unsupported_source_message(source: FabricElement) -> str:
+    kind = (
+        "Workspace (Real-Time Hub) event sources"
+        if isinstance(source, Workspace)
+        else f"'{getattr(source, 'item_type', 'unknown')}' sources"
+    )
+    return (
+        f"{kind} are not supported by the SMAPI path yet. Use a "
+        "<workspace>.Workspace/<database>.KQLDatabase path."
+    )
+
+
+def _require_time_parameter_references(settings: dict[str, Any]) -> None:
+    """Fail before any write when the query ignores its time window parameters."""
+    body = re.sub(
+        r"^\s*(?://[^\n]*\n\s*)*declare\s+query_parameters\s*\([^()]*\)\s*;",
+        "",
+        settings["query"],
+        flags=re.IGNORECASE,
+    )
+    names = [
+        parameter["name"]
+        for parameter in settings["query_parameters"]
+        if parameter["type"] in {"DURATION_START", "DURATION_END"}
+    ]
+    missing = [name for name in names if not re.search(rf"\b{re.escape(name)}\b", body)]
+    if missing and settings["time_field"]:
+        field = settings["time_field"]
         raise _invalid_input(
-            "The Activator and KQL Database must have workspace and item IDs."
+            f"With --source-params timeField, the query must filter on its time "
+            f"window, but it does not reference {', '.join(missing)}. Add "
+            f"'| where {field} between ({names[0]} .. {names[-1]})' before the "
+            "project, or remove timeField to run the query as written."
         )
+
+
+def _smapi_source_payload(source: Item, settings: dict[str, Any]) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "eventhouseItem": {
             "itemId": source.id,
@@ -396,26 +507,40 @@ def _create_smapi_trigger(args: Namespace) -> None:
             payload["eventTimeSettings"]["ingestionDelayInSeconds"] = settings[
                 "ingestion_delay"
             ]
-    result = create_rule(
-        target.workspace.id,
-        target.id,
-        name,
-        description,
-        payload,
-        model,
-        stopped=args.stopped,
-    )
-    _print_write_result(
-        args,
-        "Created",
-        source,
-        {
-            "id": result["ruleId"],
-            "name": name,
-            "state": "Stopped" if args.stopped else "Running",
-            "activator": {"id": target.id, "path": target.path},
-        },
-    )
+    return payload
+
+
+def _read_back_smapi_trigger(
+    args: Namespace, target: Item, source: Item, planned: dict[str, Any]
+) -> dict[str, Any]:
+    """Return the persisted trigger, or the submitted plan if it can't be read."""
+    rule_id = planned["id"]
+    try:
+        entities, parts = _load_entities(args, target)
+    except FabricCLIError as ex:
+        fab_ui.print_warning(
+            f"Trigger '{rule_id}' was created, but its definition could not be read "
+            f"back: {ex.message}"
+        )
+        return {**planned, "verified": False}
+    matches = [
+        match
+        for match in _find_triggers_in_definition(target, entities, parts, source)
+        if match["rule"]["uniqueIdentifier"] == rule_id
+    ]
+    if len(matches) != 1:
+        raise FabricCLIError(
+            f"Trigger '{rule_id}' was created in Activator '{target.path}', but it "
+            "was not found connected to the source on read back.",
+            fab_constant.ERROR_OPERATION_FAILED,
+        )
+    details = _trigger_details(matches[0])
+    return {
+        **details,
+        "description": planned["description"],
+        "model": planned["model"],
+        "verified": True,
+    }
 
 
 @handle_exceptions()
@@ -2069,24 +2194,333 @@ def _trigger_details(match: dict[str, Any]) -> dict[str, Any]:
         "sourceSettings": copy.deepcopy(_entity_payload(match["source"])),
         "sourceId": match["source"]["uniqueIdentifier"],
         "sourceEventId": source_event_id,
+        "summary": _render_trigger_summary(match),
         "entities": entities,
     }
 
 
+_REFERENCE_KINDS = {"EventReference", "AttributeReference", "SourceReference"}
+_ACTION_ROW_KINDS = {"EmailMessage", "TeamsMessage", "TeamsBinding", "EmailBinding"}
+_OCCURRENCE_ROW_NAMES = {"OccurrenceOption", "SustainedPeriodOption"}
+_SPLIT_INTERNAL_STEPS = {"ScalarSelectStep", "EventSelectStep", "FieldsDefaultsStep"}
+
+
+def _render_trigger_summary(match: dict[str, Any]) -> dict[str, Any]:
+    """Compact view of a persisted trigger's split, condition, occurrence and actions."""
+    entities = match.get("entities") or []
+    by_id = {
+        entity["uniqueIdentifier"]: entity
+        for entity in entities
+        if isinstance(entity.get("uniqueIdentifier"), str)
+    }
+    rule = match["rule"]
+    split: list[str] = []
+    for entity_id in sorted(_transitive_reference_ids(rule, by_id)):
+        instance = _entity_definition(by_id[entity_id]).get("instance")
+        if not isinstance(instance, dict) or instance.get("templateId") != "SplitEvent":
+            continue
+        split.extend(
+            str(argument.get("value"))
+            for row in _walk_dicts(instance)
+            if row.get("kind") == "FieldIdMapping"
+            for argument in row.get("arguments") or []
+            if isinstance(argument, dict) and argument.get("name") == "fieldName"
+        )
+    instance = _entity_definition(rule).get("instance")
+    steps = instance.get("steps") if isinstance(instance, dict) else None
+    filters: list[str] = []
+    condition: list[str] = []
+    occurrence: list[str] = []
+    actions: list[dict[str, Any]] = []
+    for step in steps if isinstance(steps, list) else []:
+        if not isinstance(step, dict) or step.get("name") in _SPLIT_INTERNAL_STEPS:
+            continue
+        for row in step.get("rows") or []:
+            if not isinstance(row, dict):
+                continue
+            arguments = [
+                argument
+                for argument in row.get("arguments") or []
+                if isinstance(argument, dict)
+            ]
+            if step.get("name") == "ActStep" or row.get("kind") in _ACTION_ROW_KINDS:
+                action: dict[str, Any] = {"type": row.get("kind")}
+                for argument in arguments:
+                    rendered = _render_argument(argument, by_id)
+                    if rendered not in ("", None, []):
+                        action[str(argument.get("name"))] = rendered
+                actions.append(action)
+                continue
+            text = f"{row.get('kind') or row.get('name')}" + (
+                "("
+                + ", ".join(
+                    f"{argument.get('name')}={_render_argument(argument, by_id)}"
+                    for argument in arguments
+                )
+                + ")"
+                if arguments
+                else ""
+            )
+            if row.get("name") in _OCCURRENCE_ROW_NAMES:
+                occurrence.append(text)
+            elif step.get("name") == "DimensionalFilterStep":
+                filters.append(text)
+            else:
+                condition.append(text)
+    settings = _entity_definition(rule).get("settings")
+    return {
+        "split": ", ".join(split) or None,
+        "filters": filters,
+        "condition": "; ".join(condition) or None,
+        "occurrence": "; ".join(occurrence) or None,
+        "actions": actions,
+        "state": (
+            "Running"
+            if isinstance(settings, dict) and settings.get("shouldRun")
+            else "Stopped"
+        ),
+    }
+
+
+def _render_argument(argument: dict[str, Any], by_id: dict[str, Any]) -> Any:
+    if argument.get("kind") in _REFERENCE_KINDS:
+        target_id = next(
+            (
+                child.get("value")
+                for child in _walk_dicts(argument.get("arguments"))
+                if child.get("name") == "entityId"
+            ),
+            None,
+        )
+        target = by_id.get(target_id) if isinstance(target_id, str) else None
+        return "{" + str(_entity_payload(target or {}).get("name") or target_id) + "}"
+    if isinstance(argument.get("values"), list):
+        parts = [
+            _render_argument(value, by_id)
+            for value in argument["values"]
+            if isinstance(value, dict)
+        ]
+        if argument.get("name") in {"sentTo", "copyTo", "bCCTo", "recipients"}:
+            return ", ".join(str(part) for part in parts)
+        return "".join(str(part) for part in parts)
+    if isinstance(argument.get("arguments"), list):
+        return ", ".join(
+            f"{child.get('name')}={_render_argument(child, by_id)}"
+            for child in argument["arguments"]
+            if isinstance(child, dict)
+        )
+    value = argument.get("value")
+    if argument.get("type") == "timeSpan" and isinstance(value, (int, float)):
+        return _format_duration_ms(value)
+    return value
+
+
+def _format_duration_ms(value: int | float) -> str:
+    """Render persisted milliseconds, keeping the raw value visible."""
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    if value and value % 1000 == 0:
+        return f"{smapi.format_seconds(int(value // 1000))} ({int(value)}ms)"
+    return f"{value}ms"
+
+
+def _summary_lines(details: dict[str, Any]) -> list[str]:
+    summary = details.get("summary") or {}
+    settings = details.get("sourceSettings") or {}
+    activator = details.get("activator") or {}
+    lines = [
+        f"  Activator:  {activator.get('path')}"
+        + (f" (ID {activator.get('id')})" if activator.get("id") else " (new)")
+    ]
+    source = [str(details.get("sourceType"))]
+    run_settings = settings.get("runSettings")
+    if isinstance(run_settings, dict) and run_settings.get(
+        "executionIntervalInSeconds"
+    ):
+        source.append(
+            "every " + smapi.format_seconds(run_settings["executionIntervalInSeconds"])
+        )
+    event_time = settings.get("eventTimeSettings")
+    if isinstance(event_time, dict) and event_time.get("timeFieldName"):
+        source.append(f"time field {event_time['timeFieldName']}")
+    else:
+        source.append("snapshot")
+    lines.append("  Source:     " + ", ".join(source))
+    lines.append(
+        "  Split:      "
+        + (
+            str(summary["split"])
+            if summary.get("split")
+            else "none (all events together)"
+        )
+    )
+    if summary.get("filters"):
+        lines.append("  Filters:    " + "; ".join(summary["filters"]))
+    lines.append(f"  Condition:  {summary.get('condition') or 'none'}")
+    lines.append(f"  Occurrence: {summary.get('occurrence') or 'none'}")
+    actions = summary.get("actions")
+    if actions is None and isinstance(summary.get("action"), dict):
+        actions = [summary["action"]]
+    for action in actions or []:
+        rendered = "; ".join(
+            f"{key} {_summary_value(value)}"
+            for key, value in action.items()
+            if key != "type" and value not in ("", None, [])
+        )
+        lines.append(
+            f"  Action:     {action.get('type')}"
+            + (f": {rendered}" if rendered else "")
+        )
+    if details.get("dryRun"):
+        state = f"{details.get('state')} once created"
+    else:
+        state = str(details.get("state")) + (
+            " (verified from persisted definition)"
+            if details.get("verified")
+            else " (not verified)"
+        )
+    lines.append(f"  State:      {state}")
+    return lines
+
+
+def _summary_value(value: Any) -> str:
+    if isinstance(value, list):
+        return ", ".join(str(part) for part in value)
+    if isinstance(value, str) and " " in value:
+        return json.dumps(value)
+    return str(value)
+
+
 def _print_write_result(
-    args: Namespace, verb: str, source: FabricElement, details: dict[str, Any]
+    args: Namespace,
+    verb: str,
+    source: FabricElement,
+    details: dict[str, Any],
+    include_summary: bool = False,
 ) -> None:
     output_format = getattr(args, "output_format", None) or fab_state_config.get_config(
         fab_constant.FAB_OUTPUT_FORMAT
     )
-    fab_ui.print_output_format(
-        args,
-        message=(
+    if details.get("dryRun"):
+        message = (
+            f"Dry run: trigger '{details['name']}' on '{source.path}' is valid; "
+            "nothing was created."
+        )
+    else:
+        message = (
             f"{verb} trigger '{details['name']}' (ID {details['id']}) "
             f"on '{source.path}' - {details['state'].lower()}."
-        ),
+        )
+    if include_summary and output_format != "json":
+        message = "\n".join([message, *_summary_lines(details)])
+    fab_ui.print_output_format(
+        args,
+        message=message,
         data=details if output_format == "json" else None,
     )
+
+
+_CREATE_OPTION_NAMES = {
+    "--query-parameters": "--source-params queryParameters",
+    "--query": "--source-query",
+    "--interval": "--source-params interval",
+    "--time-field": "--source-params timeField",
+    "--snapshot": "snapshot mode (no --source-params timeField)",
+    "--ingestion-delay": "--source-params ingestionDelay",
+}
+_CREATE_OPTION_PATTERN = re.compile(
+    r"(?<![\w-])("
+    + "|".join(
+        re.escape(name) for name in sorted(_CREATE_OPTION_NAMES, key=len, reverse=True)
+    )
+    + r")(?![\w-])"
+)
+_SOURCE_PARAM_SPLIT = re.compile(r",(?=\s*[A-Za-z_][A-Za-z0-9_]*\s*=)")
+
+
+def _create_option_names(message: str) -> str:
+    """Name the create options in errors shared with update."""
+    return _CREATE_OPTION_PATTERN.sub(
+        lambda match: _CREATE_OPTION_NAMES[match.group(1)], message
+    )
+
+
+def _parse_source_params(values: list[str]) -> dict[str, Any]:
+    params: dict[str, Any] = {}
+
+    def add(key: str, value: Any) -> None:
+        key = key.strip()
+        if not key:
+            raise _invalid_input("--source-params entries must be key=value.")
+        if key in params:
+            raise _invalid_input(f"--source-params {key} is given more than once.")
+        params[key] = value
+
+    for raw in values:
+        text = raw.strip()
+        if text.startswith("@"):
+            text = _read_inline_or_file(text, "--source-params").strip()
+        if text.startswith("{"):
+            parsed = _parse_json_value(text, "--source-params")
+            if not isinstance(parsed, dict):
+                raise _invalid_input("--source-params JSON must be a JSON object.")
+            for key, value in parsed.items():
+                add(key, value)
+            continue
+        for pair in _SOURCE_PARAM_SPLIT.split(text):
+            if not pair.strip():
+                continue
+            if "=" not in pair:
+                raise _invalid_input(
+                    f"--source-params '{pair.strip()}' must be key=value (for example "
+                    "--source-params interval=5m,timeField=Timestamp)."
+                )
+            key, value = pair.split("=", 1)
+            value = value.strip()
+            if value.startswith("@"):
+                value = _read_inline_or_file(value, f"--source-params {key.strip()}")
+            add(key, value)
+    return params
+
+
+def _source_param_value(key: str, value: Any) -> Any:
+    if key in {"interval", "ingestionDelay"}:
+        if key == "ingestionDelay" and value in (0, "0"):
+            return 0
+        try:
+            return smapi.parse_duration_seconds(value, f"--source-params {key}")
+        except smapi.SmapiModelError as ex:
+            raise _invalid_input(str(ex)) from ex
+    if key == "timeField":
+        return value if isinstance(value, str) else json.dumps(value)
+    return value if isinstance(value, str) else json.dumps(value)
+
+
+def _read_inline_or_file(value: str, option: str) -> str:
+    """Return inline text, or the content of a file path or @file reference."""
+    text = value.strip()
+    path = text[1:] if text.startswith("@") else text
+    if text.startswith("@") or (
+        text and text[0] not in "{[" and "\n" not in text and os.path.isfile(path)
+    ):
+        try:
+            with open(path, encoding="utf-8-sig") as handle:
+                return handle.read()
+        except OSError as ex:
+            raise _invalid_input(f"{option} file '{path}' cannot be read.") from ex
+    return value
+
+
+def _parse_json_value(text: str, option: str) -> Any:
+    try:
+        return json.loads(text, parse_constant=_reject_non_json_constant)
+    except (json.JSONDecodeError, ValueError) as ex:
+        detail = (
+            f" ({ex.msg} at line {ex.lineno} column {ex.colno})"
+            if isinstance(ex, json.JSONDecodeError)
+            else ""
+        )
+        raise _invalid_input(f"{option} is not valid JSON{detail}.") from ex
 
 
 def _refresh_match(
