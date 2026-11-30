@@ -31,69 +31,12 @@ class TriggerDefinitionErrors:
         return f"Duplicate '{UNIQUE_IDENTIFIER_KEY}' '{unique_id}' in trigger {source}"
 
     @staticmethod
-    def unknown_unique_identifier(unique_id: str) -> str:
-        return f"No trigger entity found with '{UNIQUE_IDENTIFIER_KEY}' '{unique_id}'"
-
-    @staticmethod
-    def unique_identifier_change(unique_id: str) -> str:
-        return f"Cannot change or remove '{UNIQUE_IDENTIFIER_KEY}' of trigger entity '{unique_id}'"
-
-    @staticmethod
     def invalid_instance_json(unique_id: str) -> str:
         return f"'payload.definition.instance' of trigger entity '{unique_id}' is not valid JSON"
 
     @staticmethod
     def instance_not_object(unique_id: str) -> str:
         return f"'payload.definition.instance' of trigger entity '{unique_id}' must be a JSON object"
-
-
-def json_merge_patch(target: Any, patch: Any) -> Any:
-    """Apply an RFC 7396 JSON Merge Patch and return a new value without mutating inputs."""
-    if not isinstance(patch, dict):
-        return copy.deepcopy(patch)
-    result = copy.deepcopy(target) if isinstance(target, dict) else {}
-    for key, value in patch.items():
-        if value is None:
-            result.pop(key, None)
-        else:
-            result[key] = json_merge_patch(result.get(key), value)
-    return result
-
-
-def apply_entity_updates(entities: Any, updates: Any) -> list[dict[str, Any]]:
-    """Merge-patch partial entities into existing entities, matched by uniqueIdentifier.
-
-    Returns a new list preserving the order of `entities`; inputs are not mutated.
-    """
-    entities_by_id = _index_entities(entities, "definition")
-    updates_by_id = _index_entities(updates, "updates")
-
-    for unique_id in updates_by_id:
-        if unique_id not in entities_by_id:
-            raise FabricCLIError(
-                TriggerDefinitionErrors.unknown_unique_identifier(unique_id),
-                fab_constant.ERROR_NOT_FOUND,
-            )
-
-    result: list[dict[str, Any]] = []
-    for entity in entities:
-        unique_id = entity[UNIQUE_IDENTIFIER_KEY]
-        if unique_id not in updates_by_id:
-            result.append(copy.deepcopy(entity))
-            continue
-        result.append(merge_entity(entity, updates_by_id[unique_id]))
-    return result
-
-
-def merge_entity(entity: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
-    """Merge-patch a single entity, rejecting changes to its uniqueIdentifier."""
-    unique_id = entity.get(UNIQUE_IDENTIFIER_KEY)
-    if UNIQUE_IDENTIFIER_KEY in patch and patch[UNIQUE_IDENTIFIER_KEY] != unique_id:
-        raise FabricCLIError(
-            TriggerDefinitionErrors.unique_identifier_change(str(unique_id)),
-            fab_constant.ERROR_INVALID_INPUT,
-        )
-    return json_merge_patch(entity, patch)
 
 
 def decode_instances(entities: Any) -> list[dict[str, Any]]:
@@ -129,7 +72,7 @@ def encode_instances(entities: Any) -> list[dict[str, Any]]:
     for entity in entities:
         new_entity = copy.deepcopy(entity)
         definition = _get_definition(new_entity)
-        if definition is not None and "instance" in definition:
+        if definition is not None and definition.get("instance") is not None:
             instance = definition["instance"]
             if not isinstance(instance, dict):
                 raise FabricCLIError(

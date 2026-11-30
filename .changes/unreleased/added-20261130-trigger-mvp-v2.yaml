@@ -1,0 +1,4 @@
+kind: added
+body: Rework fab trigger around one rule entity per source. create takes a timeSeriesView-v1 rule (-i) with $sourceEvent, $splitEvent (--split) and $action (--action-item) placeholders and generates the source, source event, split event and action entities; Activators are found through item lineage plus --activator; delete is now rm, and update, --dry-run, --search-workspace and the SMAPI model input are removed.
+custom:
+  Author: niallegan_microsoft

@@ -1,54 +1,61 @@
 # Activator Trigger Examples
 
-The trigger command group addresses a trigger through its source path and rule
-ID. The complete inline JSON structure and supported-source status are
-documented in [Activator Trigger Commands](../commands/trigger.md).
+These examples address rules through their source path. The rule entity,
+placeholders and source settings are described in
+[Activator Trigger Commands](../commands/trigger.md).
 
-## Discover workspace event triggers
+## Event rule on a KQL database
 
-```powershell
-fab trigger list Operations.Workspace
-
-# Extend the default source-workspace search to another workspace.
-fab trigger list Operations.Workspace `
-  --search-workspace Shared.Workspace
-```
-
-Each result identifies the rule and its containing Activator. If a matching
-rule ID exists in more than one Activator, choose one explicitly:
+`hot.json` references `$sourceEvent`, so every event is checked on its own.
 
 ```powershell
-fab trigger get Operations.Workspace `
-  --id 11111111-2222-4333-8444-555555555555 `
-  --activator Operations.Workspace/Alerts.Reflex `
-  --json
-```
-
-## Create, update, and control a rule
-
-Describe the rule as a SMAPI model (see the
-[command reference](../commands/trigger.md#smapi-models)) and create it on a KQL
-Database. Check it first with `--dry-run`; the rule starts after creation
-unless `--stopped` is used.
-
-```powershell
-fab trigger create Plant.Workspace/Plant.KQLDatabase -i furnace.json `
-  --source-query 'FurnaceReadings | project Timestamp, FurnaceId, TemperatureC' `
-  --source-params interval=5m,timeField=Timestamp --dry-run
-
-fab trigger create Plant.Workspace/Plant.KQLDatabase -i furnace.json `
-  --source-query 'FurnaceReadings | project Timestamp, FurnaceId, TemperatureC' `
-  --source-params interval=5m,timeField=Timestamp `
+fab trigger create Plant.Workspace/Plant.KQLDatabase -i hot.json `
+  --source-query 'FurnaceReadings | where Timestamp between (startTime .. endTime)' `
+  -P interval=5m,timeField=Timestamp `
   --activator Plant.Workspace/Alerts.Reflex
+```
 
-fab trigger update Plant.Workspace/Plant.KQLDatabase `
-  --id 11111111-2222-4333-8444-555555555555 `
-  --input '[{"uniqueIdentifier":"11111111-2222-4333-8444-555555555555","payload":{"description":null}}]'
+## Split event rule: per furnace, and stays for 10 minutes
 
+`hot-10m.json` references `$splitEvent` and uses `NumberBecomes` with a
+`SustainedPeriodOption`. The same query and settings reuse the existing source.
+
+```powershell
+fab trigger create Plant.Workspace/Plant.KQLDatabase -i hot-10m.json `
+  --split FurnaceId `
+  --source-query 'FurnaceReadings | where Timestamp between (startTime .. endTime)' `
+  -P interval=5m,timeField=Timestamp `
+  --activator Plant.Workspace/Alerts.Reflex
+```
+
+## Run a pipeline from Fabric item events
+
+`cooldown.json` has a `FabricItemBinding` whose
+`fabricJobConnectionDocumentId` is `$action`.
+
+```powershell
+fab trigger create Operations.Workspace -i cooldown.json `
+  -P eventTypes=Microsoft.Fabric.ItemCreateSucceeded `
+  --action-item "Operations.Workspace/Furnace Cooldown.DataPipeline" `
+  --activator Operations.Workspace/Alerts.Reflex --stopped
+```
+
+## Eventstream
+
+```powershell
+fab trigger create Plant.Workspace/Bikes.Eventstream -i low-bikes.json `
+  --split BikepointID -P output=Bikes-stream
+```
+
+## Manage rules
+
+```powershell
+fab trigger list Plant.Workspace/Plant.KQLDatabase
+fab trigger get Plant.Workspace/Plant.KQLDatabase --id 11111111-2222-4333-8444-555555555555
 fab trigger stop Plant.Workspace/Plant.KQLDatabase --id 11111111-2222-4333-8444-555555555555
 fab trigger start Plant.Workspace/Plant.KQLDatabase --id 11111111-2222-4333-8444-555555555555
-fab trigger delete Plant.Workspace/Plant.KQLDatabase --id 11111111-2222-4333-8444-555555555555 --force
+fab trigger rm Plant.Workspace/Plant.KQLDatabase --id 11111111-2222-4333-8444-555555555555 -f
 ```
 
-Create coverage is listed in the
-[command reference](../commands/trigger.md#source-coverage).
+If a rule ID is in more than one Activator, add
+`--activator Plant.Workspace/Alerts.Reflex`.

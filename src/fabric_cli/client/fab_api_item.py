@@ -123,6 +123,16 @@ def bulk_export_definitions(args: Namespace, payload: str) -> ApiResponse:
     return fabric_api.do_request(args, data=payload)
 
 
+def get_item_relations(args: Namespace, direction: str) -> ApiResponse:
+    """Item lineage (beta): GET items/{id}/relations/{upstream|downstream}."""
+    args.uri = (
+        f"workspaces/{args.ws_id}/items/{args.id}/relations/{direction}?beta=true"
+    )
+    args.method = "get"
+
+    return fabric_api.do_request(args)
+
+
 def update_item_definition(
     args: Namespace, payload: str, item_uri: Optional[bool] = False
 ) -> ApiResponse:
