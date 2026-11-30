@@ -932,19 +932,20 @@ def linked_activators(args: Namespace, source: FabricElement) -> list[Item]:
         ]
     if not isinstance(source, Item):
         return []
-    related = [source.id]
+    related: list[tuple[str | None, str | None]] = [(source.workspace.id, source.id)]
     if source.item_type == ItemType.REPORT:
         upstream = _relations(args, source.workspace.id, source.id, "upstream")
+        # A thin report's semantic model can live in another workspace.
         related.extend(
-            raw["id"]
+            (raw.get("workspaceId") or source.workspace.id, raw["id"])
             for raw in upstream.get("items", [])
             if isinstance(raw, dict) and raw.get("type") == "SemanticModel"
         )
     activators: dict[str, Item] = {}
-    for item_id in related:
+    for workspace_id, item_id in related:
         if item_id is None:
             continue
-        relations = _relations(args, source.workspace.id, item_id, "downstream")
+        relations = _relations(args, workspace_id, item_id, "downstream")
         workspaces = {
             raw.get("id"): raw.get("displayName")
             for raw in relations.get("workspaces", [])

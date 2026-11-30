@@ -549,7 +549,9 @@ def test_linked_activators_for_report_follows_semantic_model(monkeypatch):
     def relations(args, direction):
         calls.append((args.id, direction, args.ws_id))
         if direction == "upstream":
-            return _relations_response([{"id": MODEL_ID, "type": "SemanticModel"}])
+            return _relations_response(
+                [{"id": MODEL_ID, "type": "SemanticModel", "workspaceId": "other-ws"}]
+            )
         if args.id == MODEL_ID:
             return _relations_response(
                 [
@@ -574,7 +576,7 @@ def test_linked_activators_for_report_follows_semantic_model(monkeypatch):
     assert calls == [
         (REPORT_ID, "upstream", WS_ID),
         (REPORT_ID, "downstream", WS_ID),
-        (MODEL_ID, "downstream", WS_ID),
+        (MODEL_ID, "downstream", "other-ws"),
     ]
 
 
