@@ -9,6 +9,7 @@ Comprehensive reference for Microsoft Fabric CLI commands, flags, and patterns.
 - [API Commands](#api-commands)
 - [Job Commands](#job-commands)
 - [Table Commands](#table-commands)
+- [Monitor Commands](#monitor-commands)
 - [Advanced Patterns](#advanced-patterns)
 
 ## Item Types
@@ -806,6 +807,37 @@ fab table vacuum "Data.Workspace/LH.Lakehouse/Tables/transactions"
 
 # Vacuum with custom retention (48 hours)
 fab table vacuum "Data.Workspace/LH.Lakehouse/Tables/temp_data" --retain_n_hours 48
+```
+
+## Monitor Commands
+
+Discover and subscribe to Microsoft Fabric Activator (`.Reflex`) rule activation events.
+
+### monitor list - List Activator Rules
+
+```bash
+fab monitor list "Workspace.Workspace/MyActivator.Reflex" [--json]
+```
+
+### monitor subscribe - Subscribe to Rule Activation Events
+
+```bash
+# Default (--poll --poll-mode one-time): waits for next batch, prints normalized NDJSON, saves cursor, exits 0
+fab monitor subscribe "Workspace.Workspace/MyActivator.Reflex/<rule-name-or-id>"
+
+# Replay from a UTC timestamp with a named consumer or emit raw columns
+fab monitor subscribe "Workspace.Workspace/MyActivator.Reflex/<rule-name-or-id>" --consumer triage --start-from 2026-01-15T10:00:00Z --max-events 25 [--raw]
+
+# Continuous streaming (ONLY for hosts with a dedicated streaming stdout Monitor tool)
+fab monitor subscribe "Workspace.Workspace/MyActivator.Reflex/<rule-name-or-id>" --poll-mode stream
+```
+
+### monitor cursor - Manage Persisted Cursors
+
+```bash
+fab monitor cursor show "Workspace.Workspace/MyActivator.Reflex/<rule-name-or-id>" [--consumer <name>] [--json]
+fab monitor cursor rewind "Workspace.Workspace/MyActivator.Reflex/<rule-name-or-id>" [--consumer <name>]
+fab monitor cursor reset "Workspace.Workspace/MyActivator.Reflex/<rule-name-or-id>" [--consumer <name>]
 ```
 
 ## Advanced Patterns

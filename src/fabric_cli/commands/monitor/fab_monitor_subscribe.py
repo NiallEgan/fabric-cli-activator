@@ -9,7 +9,7 @@ import time
 from argparse import Namespace
 from contextlib import nullcontext
 from datetime import datetime
-from typing import Callable, Optional, TextIO
+from typing import Any, Callable, Optional, TextIO
 
 from fabric_cli.client.fab_api_event import (
     MCP_ERR_HISTORY_EXPIRED,
@@ -62,10 +62,113 @@ def _write_stderr(message: str, stderr: TextIO) -> None:
     stderr.flush()
 
 
-def _emit_ndjson_events(events: list[dict], stdout: TextIO) -> None:
+def _is_present(value: Any) -> bool:
+    """Return True when a field value is neither None nor an empty string."""
+    return value is not None and value != ""
+
+
+def _to_lower_camel(name: str) -> str:
+    """Convert PascalCase / ACRONYM field names to lowerCamelCase."""
+    if not name:
+        return name
+    if "." in name:
+        return ".".join(_to_lower_camel(part) for part in name.split("."))
+    if name.isupper():
+        return name.lower()
+    if len(name) >= 2 and name[0].isupper() and name[1].isupper():
+        # Convert leading acronym prefix (e.g. HTMLBody -> htmlBody)
+        idx = 1
+        while idx < len(name) and name[idx].isupper():
+            idx += 1
+        if idx < len(name):
+            return name[: idx - 1].lower() + name[idx - 1 :]
+        return name.lower()
+    return name[0].lower() + name[1:]
+
+
+def normalize_event(
+    event: dict[str, Any],
+    *,
+    fallback_rule_id: Optional[str] = None,
+) -> dict[str, Any]:
+    """Normalize a raw Activator KQL/MCP event row into a clean MCP-Events object."""
+    normalized: dict[str, Any] = {}
+
+    rule: Any = None
+    for candidate in (
+        event.get("System.RuleName"),
+        event.get("System.RuleId"),
+        event.get("___source"),
+        fallback_rule_id,
+    ):
+        if _is_present(candidate):
+            rule = candidate
+            break
+    if _is_present(rule):
+        normalized["rule"] = rule
+
+    timestamp: Any = None
+    for candidate in (event.get("___time"), event.get("System.IngestionTime")):
+        if _is_present(candidate):
+            timestamp = candidate
+            break
+    if _is_present(timestamp):
+        normalized["timestamp"] = timestamp
+
+    action: dict[str, Any] = {}
+    action_type = event.get("System.ActionType")
+    action_type_str = str(action_type) if _is_present(action_type) else None
+    if action_type_str is not None:
+        action["type"] = action_type_str
+
+    action_prefix = "System.Action."
+    data: dict[str, Any] = {}
+
+    for key, value in event.items():
+        if key.startswith(action_prefix):
+            if not _is_present(value):
+                continue
+            remainder = key[len(action_prefix) :]
+            if not remainder:
+                continue
+            if "." in remainder:
+                prefix, field_rest = remainder.split(".", 1)
+                if action_type_str is None or prefix.lower() == action_type_str.lower():
+                    field_key = _to_lower_camel(field_rest)
+                else:
+                    field_key = _to_lower_camel(remainder)
+            else:
+                field_key = _to_lower_camel(remainder)
+            action[field_key] = value
+        elif (
+            not key.startswith("___")
+            and not key.startswith("System.")
+            and not key.startswith("Signal.")
+        ):
+            if _is_present(value):
+                data[key] = value
+
+    if action:
+        normalized["action"] = action
+    if data:
+        normalized["data"] = data
+
+    return normalized
+
+
+def _emit_ndjson_events(
+    events: list[dict[str, Any]],
+    stdout: TextIO,
+    *,
+    raw: bool = False,
+    fallback_rule_id: Optional[str] = None,
+) -> None:
     """Emit each event as a compact single-line JSON record and flush immediately."""
     for event in events:
-        line = json.dumps(event, separators=(",", ":"), ensure_ascii=False)
+        record = (
+            event if raw else normalize_event(event, fallback_rule_id=fallback_rule_id)
+        )
+        line = json.dumps(record, separators=(",", ":"), ensure_ascii=False)
         stdout.write(f"{line}\n")
     stdout.flush()
 
@@ -109,11 +212,12 @@ def run_subscribe(
         )
         return fab_constant.EXIT_CODE_CANCELLED_OR_MISUSE_BUILTINS
 
-    poll_mode: str = explicit_poll_mode or "stream"
+    poll_mode: str = explicit_poll_mode or "one-time"
     max_events: int = getattr(args, "max_events", 50)
     consumer: str = getattr(args, "consumer", "default")
     start_from: Optional[str] = getattr(args, "start_from", None)
     no_cursor: bool = bool(getattr(args, "no_cursor", False))
+    raw_output: bool = bool(getattr(args, "raw", False))
 
     if not consumer or not consumer.strip():
         _write_stderr(
@@ -237,7 +341,12 @@ def run_subscribe(
                     pending_start_from = None
 
                 if result.events:
-                    _emit_ndjson_events(result.events, out)
+                    _emit_ndjson_events(
+                        result.events,
+                        out,
+                        raw=raw_output,
+                        fallback_rule_id=target.rule_id,
+                    )
                     if not no_cursor and result.cursor is not None:
                         store.save_cursor(
                             cursor_key, result.cursor, record_previous=True

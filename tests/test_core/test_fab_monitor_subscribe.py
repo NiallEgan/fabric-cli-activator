@@ -29,7 +29,10 @@ from fabric_cli.commands.monitor.fab_monitor_cursor_store import (
     CursorKey,
     CursorStore,
 )
-from fabric_cli.commands.monitor.fab_monitor_subscribe import run_subscribe
+from fabric_cli.commands.monitor.fab_monitor_subscribe import (
+    normalize_event,
+    run_subscribe,
+)
 from fabric_cli.core import fab_constant
 from fabric_cli.core.fab_exceptions import FabricCLIError
 from fabric_cli.core.hiearchy.fab_item import Item
@@ -116,6 +119,7 @@ def _make_subscribe_args(**overrides: Any) -> Namespace:
         "consumer": "default",
         "start_from": None,
         "no_cursor": False,
+        "raw": False,
         "output_format": None,
     }
     defaults.update(overrides)
@@ -188,8 +192,9 @@ def test_subscribe_one_time_persists_baseline_cursor_and_exits_on_first_batch(
         "fabric_cli.core.fab_handle_context.get_command_context",
         return_value=_make_reflex_item(),
     ):
+        # Default flags (poll=False, push=False, poll_mode=None) -> --poll --poll-mode one-time
         rc = run_subscribe(
-            _make_subscribe_args(poll=True, poll_mode="one-time", max_events=20),
+            _make_subscribe_args(max_events=20),
             client=client,
             cursor_store=store,
             token_checker=lambda: "tok",
@@ -202,8 +207,11 @@ def test_subscribe_one_time_persists_baseline_cursor_and_exits_on_first_batch(
     assert stderr.getvalue() == ""
     lines = stdout.getvalue().splitlines()
     assert len(lines) == 2
-    assert lines[0] == '{"___id":"e1","value":91}'
-    assert json.loads(lines[1]) == {"___id": "e2", "value": 95}
+    assert lines[0] == f'{{"rule":"{RULE_ID}","data":{{"value":91}}}}'
+    assert json.loads(lines[1]) == {
+        "rule": RULE_ID,
+        "data": {"value": 95},
+    }
     assert len(client.calls) == 2
     assert client.calls[0]["cursor"] is None
     assert client.calls[1]["cursor"] == "baseline-c0"
@@ -296,7 +304,7 @@ def test_subscribe_ignores_start_from_when_saved_cursor_exists(tmp_path: Path) -
     assert "fab monitor cursor reset" in stderr.getvalue()
 
 
-def test_subscribe_stream_default_drains_has_more_and_enforces_min_poll_floor(
+def test_subscribe_stream_mode_drains_has_more_and_enforces_min_poll_floor(
     tmp_path: Path,
 ) -> None:
     store = CursorStore(base_dir=str(tmp_path / "events"))
@@ -304,10 +312,16 @@ def test_subscribe_stream_default_drains_has_more_and_enforces_min_poll_floor(
     client = _ScriptedEventClient(
         [
             PollResult(
-                events=[{"___id": "e1"}], cursor="c1", has_more=True, next_poll_ms=5000
+                events=[{"___id": "e1", "seq": 1}],
+                cursor="c1",
+                has_more=True,
+                next_poll_ms=5000,
             ),
             PollResult(
-                events=[{"___id": "e2"}], cursor="c2", has_more=False, next_poll_ms=200
+                events=[{"___id": "e2", "seq": 2}],
+                cursor="c2",
+                has_more=False,
+                next_poll_ms=200,
             ),
             PollResult(events=[], cursor="c2", has_more=False, next_poll_ms=5000),
         ]
@@ -319,9 +333,8 @@ def test_subscribe_stream_default_drains_has_more_and_enforces_min_poll_floor(
         "fabric_cli.core.fab_handle_context.get_command_context",
         return_value=_make_reflex_item(),
     ):
-        # Default flags (poll=False, push=False, poll_mode=None) -> --poll --poll-mode stream
         rc = run_subscribe(
-            _make_subscribe_args(),
+            _make_subscribe_args(poll_mode="stream"),
             client=client,
             cursor_store=store,
             token_checker=lambda: "tok",
@@ -332,7 +345,7 @@ def test_subscribe_stream_default_drains_has_more_and_enforces_min_poll_floor(
 
     assert rc == fab_constant.EXIT_CODE_INTERRUPTED
     lines = stdout.getvalue().splitlines()
-    assert [json.loads(line)["___id"] for line in lines] == ["e1", "e2"]
+    assert [json.loads(line)["data"]["seq"] for line in lines] == [1, 2]
     assert clock.sleeps == [1.0, 5.0]
     saved = store.get_cursor(CursorKey(WS_ID, ACT_ID, RULE_ID, "default"))
     assert saved is not None
@@ -422,9 +435,139 @@ def test_subscribe_transient_errors_retry_with_exponential_backoff(
 
     assert rc == 0
     assert clock.sleeps == [1.0, 6.0, 4.0]
-    assert json.loads(stdout.getvalue().strip()) == {"___id": "recovered"}
+    assert json.loads(stdout.getvalue().strip()) == {
+        "rule": RULE_ID,
+    }
     assert "Retrying in 1.0s" in stderr.getvalue()
     assert "Retrying in 6.0s" in stderr.getvalue()
+
+
+def test_normalize_event_strips_plumbing_and_empty_fields_and_keeps_domain_data() -> (
+    None
+):
+    raw_row = {
+        "___id": "ev-123",
+        "___time": "2026-12-10T15:07:20Z",
+        "___source": "source-rule-id",
+        "___type": "Microsoft.Fabric.Activator.Activation",
+        "Signal.Name": "system_trigger_abc123",
+        "System.IngestionTime": "2026-12-10T15:07:28.0815082Z",
+        "System.RuleId": RULE_ID,
+        "System.RuleName": "High CPU Alert",
+        "System.RuleVersion": 3,
+        "System.Rule.LastModifiedBy": "user-guid",
+        "System.Rule.LastModifiedByUpn": "alice@contoso.com",
+        "System.Rule.LastModifiedTime": "2026-12-09T10:00:00Z",
+        "System.ActionType": "Email",
+        "System.Action.Email.Subject": "CPU > 90%",
+        "System.Action.Email.Headline": "Node 4 hot",
+        "System.Action.Email.Message": "Check node 4 immediately",
+        "System.Action.Email.To": "oncall@contoso.com",
+        "System.Action.Email.CC": "",
+        "System.Action.Email.BCC": None,
+        "System.Action.Teams.Message": "",
+        "machineId": "node-4",
+        "cpuPercent": 94.5,
+        "retryCount": 0,
+        "acknowledged": False,
+        "emptyTag": "",
+        "nullTag": None,
+    }
+
+    normalized = normalize_event(raw_row, fallback_rule_id="fallback-id")
+    assert normalized == {
+        "rule": "High CPU Alert",
+        "timestamp": "2026-12-10T15:07:20Z",
+        "action": {
+            "type": "Email",
+            "subject": "CPU > 90%",
+            "headline": "Node 4 hot",
+            "message": "Check node 4 immediately",
+            "to": "oncall@contoso.com",
+        },
+        "data": {
+            "machineId": "node-4",
+            "cpuPercent": 94.5,
+            "retryCount": 0,
+            "acknowledged": False,
+        },
+    }
+    assert "eventId" not in normalized
+    assert "ruleId" not in normalized
+    assert "ingestedAt" not in normalized
+
+
+def test_normalize_event_omits_empty_action_and_data_and_applies_fallbacks() -> None:
+    minimal_row = {
+        "___id": "ev-min",
+        "___source": "src-guid",
+        "___type": "activation",
+        "Signal.Name": "system_trigger_xyz",
+        "System.IngestionTime": "2026-12-10T15:00:01Z",
+        "System.Action.Email.Subject": "",
+        "System.Action.Teams.Headline": None,
+        "emptyCol": "",
+        "nullCol": None,
+    }
+
+    normalized = normalize_event(minimal_row, fallback_rule_id="fallback-id")
+    assert normalized == {
+        "rule": "src-guid",
+        "timestamp": "2026-12-10T15:00:01Z",
+    }
+    assert "action" not in normalized
+    assert "data" not in normalized
+
+    # Falls back to scope rule_id when neither System.RuleName, System.RuleId, nor ___source is present
+    no_source_row = {"___id": "ev-fallback", "System.Action.Headline": "Heads up"}
+    normalized_fb = normalize_event(no_source_row, fallback_rule_id=RULE_ID)
+    assert normalized_fb == {
+        "rule": RULE_ID,
+        "action": {"headline": "Heads up"},
+    }
+
+
+def test_subscribe_raw_flag_emits_verbatim_server_row(tmp_path: Path) -> None:
+    store = CursorStore(base_dir=str(tmp_path / "events"))
+    raw_event = {
+        "___id": "ev-raw-1",
+        "___time": "2026-12-10T15:07:20Z",
+        "___source": RULE_ID,
+        "___type": "Activation",
+        "Signal.Name": "system_trigger_raw",
+        "System.Rule.LastModifiedBy": "alice",
+        "System.Action.Email.Subject": "",
+        "machineId": "node-9",
+    }
+    client = _ScriptedEventClient(
+        [
+            PollResult(
+                events=[raw_event],
+                cursor="c-raw",
+                has_more=False,
+                next_poll_ms=5000,
+            )
+        ]
+    )
+    stdout = io.StringIO()
+    stderr = io.StringIO()
+
+    with patch(
+        "fabric_cli.core.fab_handle_context.get_command_context",
+        return_value=_make_reflex_item(),
+    ):
+        rc = run_subscribe(
+            _make_subscribe_args(poll_mode="one-time", raw=True),
+            client=client,
+            cursor_store=store,
+            token_checker=lambda: "tok",
+            stdout=stdout,
+            stderr=stderr,
+        )
+
+    assert rc == 0
+    assert stderr.getvalue() == ""
+    assert json.loads(stdout.getvalue().strip()) == raw_event
 
 
 def test_subscribe_history_expired_exits_2_and_preserves_cursor(tmp_path: Path) -> None:

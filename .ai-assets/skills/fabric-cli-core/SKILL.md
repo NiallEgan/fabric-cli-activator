@@ -130,6 +130,7 @@ Scripts are located in the `scripts/` folder of this skill.
 | `.SparkJobDefinition` | Spark job definition |
 | `.Eventstream` | Real-time event stream |
 | `.KQLDatabase` | KQL database |
+| `.Reflex` | Fabric Activator (monitor rules with `fab monitor list` / `fab monitor subscribe`) |
 | `.MLModel` | ML model |
 | `.MLExperiment` | ML experiment |
 | `.Capacity` | Fabric capacity (hidden) |
@@ -151,3 +152,9 @@ For detailed command syntax and working examples, see:
 - [Querying Data](./references/querying-data.md) — DAX and lakehouse table queries
 - [API Reference](./references/fab-api.md) — Direct REST API access patterns
 - [Create Workspaces](./references/create-workspaces.md) — Workspace creation workflows
+
+### Monitoring Fabric Activator events
+
+- Discover rules in an Activator item: `fab monitor list "<ws>.Workspace/<act>.Reflex"`
+- Subscribe to rule activations (emits normalized NDJSON; defaults to `--poll --poll-mode one-time` with persistent cursor tracking): `fab monitor subscribe "<ws>.Workspace/<act>.Reflex/<rule-name-or-id>"`
+- Manage persisted cursors: `fab monitor cursor show|rewind|reset "<ws>.Workspace/<act>.Reflex/<rule-name-or-id>"`

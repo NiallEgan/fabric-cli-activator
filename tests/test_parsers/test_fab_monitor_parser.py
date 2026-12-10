@@ -47,6 +47,7 @@ def test_monitor_subscribe_parser_defaults_success(
     assert args.consumer == "default"
     assert args.start_from is None
     assert args.no_cursor is False
+    assert args.raw is False
     assert Command.get_command_path(args) == "monitor subscribe"
 
 
@@ -68,6 +69,7 @@ def test_monitor_subscribe_parser_explicit_poll_and_push_flags_success(
             "--start-from",
             "2026-01-15T10:00:00Z",
             "--no-cursor",
+            "--raw",
         ]
     )
     assert poll_args.poll is True
@@ -77,6 +79,7 @@ def test_monitor_subscribe_parser_explicit_poll_and_push_flags_success(
     assert poll_args.consumer == "triage"
     assert poll_args.start_from == "2026-01-15T10:00:00Z"
     assert poll_args.no_cursor is True
+    assert poll_args.raw is True
 
     push_args = parser.parse_args(
         [
@@ -157,21 +160,23 @@ def test_monitor_subscribe_help_includes_delivery_poll_modes_exit_codes_and_secu
         parser.parse_args(["monitor", "subscribe", "--help"])
     assert exc.value.code == 0
     text_help = capsys.readouterr().out
-    assert "--poll" in text_help
-    assert "--push" in text_help
-    assert "--poll-mode" in text_help
-    assert "ONLY use --poll-mode stream" in text_help
-    assert "Claude Code's Monitor tool" in text_help
-    assert "GitHub Copilot CLI" in text_help
-    assert 'mode="async"' in text_help
-    assert "NEVER wake you" in text_help
-    assert "read_bash/read_powershell" in text_help
-    assert "re-arm" in text_help
-    assert "HistoryExpired" in text_help
-    assert "fab monitor cursor reset" in text_help
-    assert "fab auth login" in text_help
-    assert "--timeout" not in text_help
-    assert "untrusted" in text_help.lower()
+    text_help_flat = " ".join(text_help.split())
+    assert "--poll" in text_help_flat
+    assert "--push" in text_help_flat
+    assert "--poll-mode" in text_help_flat
+    assert "ONLY pass `--poll-mode stream`" in text_help_flat
+    assert "Claude Code's Monitor tool" in text_help_flat
+    assert "GitHub Copilot CLI" in text_help_flat
+    assert 'mode="async"' in text_help_flat
+    assert "NEVER wake you" in text_help_flat
+    assert "read_bash/read_powershell" in text_help_flat
+    assert "re-arm" in text_help_flat
+    assert "HistoryExpired" in text_help_flat
+    assert "fab monitor cursor reset" in text_help_flat
+    assert "fab auth login" in text_help_flat
+    assert "--raw" in text_help_flat
+    assert "--timeout" not in text_help_flat
+    assert "untrusted" in text_help_flat.lower()
 
     with pytest.raises(SystemExit) as exc_json:
         parser.parse_args(["monitor", "subscribe", "--help", "--json"])
@@ -182,7 +187,9 @@ def test_monitor_subscribe_help_includes_delivery_poll_modes_exit_codes_and_secu
     notes_joined = " ".join(data["notes"])
     assert "--poll" in notes_joined
     assert "--push" in notes_joined
-    assert "ONLY use --poll-mode stream" in notes_joined
+    assert "--raw" in notes_joined
+    assert "ONLY pass --poll-mode stream" in notes_joined
+    assert "one-time (default)" in notes_joined
     assert "GitHub Copilot CLI" in notes_joined
     assert "NEVER wake you" in notes_joined
     assert "read_bash/read_powershell" in notes_joined
@@ -190,5 +197,9 @@ def test_monitor_subscribe_help_includes_delivery_poll_modes_exit_codes_and_secu
     assert "untrusted" in notes_joined.lower()
     assert "fab monitor cursor reset" in notes_joined
     poll_mode_flag = next(f for f in data["flags"] if f["name"] == "--poll-mode")
+    assert poll_mode_flag["default"] == "one-time"
     assert "NEVER wake you" in poll_mode_flag["description"]
     assert "read_bash/read_powershell" in poll_mode_flag["description"]
+    raw_flag = next(f for f in data["flags"] if f["name"] == "--raw")
+    assert raw_flag["type"] == "boolean"
+    assert "verbatim" in raw_flag["description"].lower()
