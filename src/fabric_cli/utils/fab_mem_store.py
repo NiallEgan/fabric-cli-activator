@@ -376,8 +376,14 @@ def _get_workspace_items_from_api(workspace: Workspace) -> list[Item]:
     # Seems to be a bug in the API, for which Mirrored Databases are duplicated, one as a MirroredDatabase and other as MirroredWarehouse
     if response.status_code in (200, 201):
         data = json.loads(response.text)
+        raw_items = data["value"]
+        folders_by_id = (
+            {folder.id: folder for folder in get_workspace_folders(workspace)}
+            if any("folderId" in item for item in raw_items)
+            else {}
+        )
         items = []
-        for item in data["value"]:
+        for item in raw_items:
             try:
                 items.append(
                     Item(
@@ -386,7 +392,7 @@ def _get_workspace_items_from_api(workspace: Workspace) -> list[Item]:
                         (
                             workspace
                             if "folderId" not in item
-                            else get_folder(workspace, item["folderId"])
+                            else folders_by_id.get(item["folderId"])
                         ),
                         item["type"],
                     )
@@ -441,7 +447,7 @@ def upsert_item_to_cache(item: Item) -> None:
     # Invalidate both item cache and folder cache to maintain consistency
     # when creating items inside folders
     invalidate_item_cache(item.parent)
-    
+
     if isinstance(item.parent, Folder):
         invalidate_folder_cache(item.workspace)
 

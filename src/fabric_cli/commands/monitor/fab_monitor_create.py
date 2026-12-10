@@ -426,19 +426,31 @@ def find_monitors_for_source(
             workspace_api.ls_workspace_items(args, workspace.id).text,
             "workspace item listing",
         )
-        for raw_item in raw_items:
-            if raw_item.get("type") != str(ItemType.REFLEX):
-                continue
-            if activator_filter and raw_item.get("id") != activator_filter.id:
-                continue
-            parent = _resolve_activator_parent(workspace, raw_item)
+        reflex_items = [
+            raw_item
+            for raw_item in raw_items
+            if raw_item.get("type") == str(ItemType.REFLEX)
+            and (not activator_filter or raw_item.get("id") == activator_filter.id)
+        ]
+        folders_by_id = _load_workspace_folders_map(workspace, reflex_items)
+        for raw_item in reflex_items:
+            parent = _resolve_activator_parent(workspace, raw_item, folders_by_id)
             item = Item(
                 raw_item.get("displayName") or raw_item.get("name") or "",
                 raw_item.get("id"),
                 parent,
                 str(ItemType.REFLEX),
             )
-            entities, parts = _load_entities(args, item)
+            try:
+                entities, parts = _load_entities(args, item)
+            except FabricCLIError as ex:
+                if activator_filter is not None or ex.status_code in (
+                    fab_constant.ERROR_UNAUTHORIZED,
+                    fab_constant.ERROR_AUTHENTICATION_FAILED,
+                ):
+                    raise
+                fab_ui.print_warning(f"Skipping Activator '{item.path}': {ex.message}")
+                continue
             matches.extend(
                 _find_monitors_in_definition(
                     item,
@@ -488,17 +500,32 @@ def monitor_list_row(match: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _load_workspace_folders_map(
+    workspace: Workspace, raw_items: list[dict[str, Any]]
+) -> dict[str, Folder]:
+    if not any(
+        isinstance(raw_item.get("folderId"), str) and raw_item.get("folderId")
+        for raw_item in raw_items
+    ):
+        return {}
+    try:
+        return {
+            folder.id: folder
+            for folder in fab_mem_store.get_workspace_folders(workspace)
+            if folder.id
+        }
+    except Exception:
+        return {}
+
+
 def _resolve_activator_parent(
-    workspace: Workspace, raw_item: dict[str, Any]
+    workspace: Workspace,
+    raw_item: dict[str, Any],
+    folders_by_id: dict[str, Folder],
 ) -> Workspace | Folder:
     folder_id = raw_item.get("folderId")
-    if isinstance(folder_id, str) and folder_id:
-        try:
-            folder = fab_mem_store.get_folder(workspace, folder_id)
-            if folder is not None:
-                return folder
-        except Exception:
-            pass
+    if isinstance(folder_id, str) and folder_id in folders_by_id:
+        return folders_by_id[folder_id]
     return workspace
 
 

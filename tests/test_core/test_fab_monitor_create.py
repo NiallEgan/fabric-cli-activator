@@ -1139,10 +1139,18 @@ def test_polymorphic_monitor_list_workspace_discovers_all_sources_with_folder_pa
         monitor_create.workspace_api, "ls_workspace_items", fake_ls_items
     )
     monkeypatch.setattr(monitor_create.item_api, "get_item_definition", fake_get_def)
+    folder_calls = 0
+
+    def fake_get_workspace_folders(ws: Workspace) -> list[Folder]:
+        nonlocal folder_calls
+        folder_calls += 1
+        assert ws is workspace
+        return [folder]
+
     monkeypatch.setattr(
         monitor_create.fab_mem_store,
-        "get_folder",
-        lambda ws, fid: folder if fid == folder.id else None,
+        "get_workspace_folders",
+        fake_get_workspace_folders,
     )
 
     args = Namespace(
@@ -1154,6 +1162,8 @@ def test_polymorphic_monitor_list_workspace_discovers_all_sources_with_folder_pa
         output_format="json",
     )
     monitor_list.list_rules(args, token_checker=lambda: "tok")
+
+    assert folder_calls == 1
 
     payload = json.loads(capsys.readouterr().out)
     assert payload["status"] == "Success"
@@ -1462,3 +1472,117 @@ def test_get_item_definition_supports_item_uri_route(
         "workspaces/ws-1/reflexes/act-1/getDefinition",
         "workspaces/ws-1/items/act-1/getDefinition",
     ]
+
+
+def test_polymorphic_monitor_list_skips_empty_or_inaccessible_reflex_with_warning(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    workspace = _workspace()
+    rth_entities = monitor_create._build_workspace_event_entities(
+        _monitor_entities(),
+        workspace,
+        "tenant-id",
+        "Microsoft.Fabric.WorkspaceEvents",
+        ["Microsoft.Fabric.ItemCreateSucceeded"],
+        True,
+        set(),
+    )
+
+    monkeypatch.setattr(
+        "fabric_cli.core.fab_handle_context.get_command_context",
+        lambda path, **kwargs: (
+            Item("EmptyAct", "act-empty", workspace, str(ItemType.REFLEX))
+            if "EmptyAct" in path
+            else workspace
+        ),
+    )
+    monkeypatch.setattr(
+        monitor_create.workspace_api,
+        "ls_workspace_items",
+        lambda args, ws_id: SimpleNamespace(
+            text=json.dumps(
+                {
+                    "value": [
+                        {
+                            "id": "act-empty",
+                            "type": "Reflex",
+                            "displayName": "EmptyAct",
+                        },
+                        {"id": "act-good", "type": "Reflex", "displayName": "GoodAct"},
+                    ]
+                }
+            )
+        ),
+    )
+
+    def fake_get_def(args: Namespace, item_uri: bool = False) -> SimpleNamespace:
+        if args.id == "act-empty":
+            raise FabricCLIError(
+                "Activator has no ReflexEntities.json part.",
+                fab_constant.ERROR_INVALID_DEFINITION_PAYLOAD,
+            )
+        return SimpleNamespace(text=_encode_reflex_definition(rth_entities))
+
+    warnings: list[str] = []
+    monkeypatch.setattr(monitor_create.item_api, "get_item_definition", fake_get_def)
+    monkeypatch.setattr(
+        monitor_create.fab_ui, "print_warning", lambda msg: warnings.append(msg)
+    )
+
+    # Workspace-wide scan skips empty/inaccessible Reflex with warning and still returns good rules
+    monitor_list.list_rules(
+        Namespace(
+            command="monitor",
+            monitor_command="list",
+            path=["Operations.Workspace"],
+            activator=None,
+            search_workspace=[],
+            output_format="json",
+        ),
+        token_checker=lambda: "tok",
+    )
+    rows = json.loads(capsys.readouterr().out)["result"]["data"]
+    assert len(rows) == 1
+    assert rows[0]["activator_path"] == "/Operations.Workspace/GoodAct.Reflex"
+    assert warnings and "EmptyAct.Reflex" in warnings[0]
+
+    # Explicit --activator still raises rather than silently skipping
+    with pytest.raises(FabricCLIError) as exc_explicit:
+        monitor_list.list_rules(
+            Namespace(
+                command="monitor",
+                monitor_command="list",
+                path=["Operations.Workspace"],
+                activator="Operations.Workspace/EmptyAct.Reflex",
+                search_workspace=[],
+                output_format="json",
+            ),
+            token_checker=lambda: "tok",
+        )
+    assert (
+        exc_explicit.value.status_code == fab_constant.ERROR_INVALID_DEFINITION_PAYLOAD
+    )
+
+    # Auth errors still fail immediately even in workspace-wide scan
+    def fake_get_def_auth_fail(
+        args: Namespace, item_uri: bool = False
+    ) -> SimpleNamespace:
+        raise FabricCLIError("Unauthorized", fab_constant.ERROR_UNAUTHORIZED)
+
+    monkeypatch.setattr(
+        monitor_create.item_api, "get_item_definition", fake_get_def_auth_fail
+    )
+    with pytest.raises(FabricCLIError) as exc_auth:
+        monitor_list.list_rules(
+            Namespace(
+                command="monitor",
+                monitor_command="list",
+                path=["Operations.Workspace"],
+                activator=None,
+                search_workspace=[],
+                output_format="json",
+            ),
+            token_checker=lambda: "tok",
+        )
+    assert exc_auth.value.status_code == fab_constant.ERROR_UNAUTHORIZED

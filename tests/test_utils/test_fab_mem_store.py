@@ -641,3 +641,69 @@ def test_clear_caches():
     assert mem_store._get_spark_pools_from_cache.cache.currsize == 0
     assert mem_store._get_managed_identities_from_cache.cache.currsize == 0
     assert mem_store._get_managed_private_endpoints_from_cache.cache.currsize == 0
+
+
+def test_get_workspace_items_fetches_folders_once_for_multiple_foldered_items(
+    monkeypatch,
+):
+    from fabric_cli.core.hiearchy.fab_folder import Folder
+
+    mem_store.clear_caches()
+    state_config.set_config(con.FAB_CACHE_ENABLED, "false")
+
+    tenant = Tenant("tenant_name", "0000")
+    workspace = Workspace("ws_name", "ws_id", tenant, type="Workspace")
+    folder_a = Folder("FolderA", "folder-a", workspace)
+    folder_b = Folder("FolderB", "folder-b", workspace)
+
+    def mock_ls_workspace_items(args, ws_id):
+        return type(
+            "",
+            (),
+            {
+                "status_code": 200,
+                "text": json.dumps(
+                    {
+                        "value": [
+                            {
+                                "displayName": "Item1",
+                                "id": "id-1",
+                                "type": "Reflex",
+                                "folderId": "folder-a",
+                            },
+                            {
+                                "displayName": "Item2",
+                                "id": "id-2",
+                                "type": "Reflex",
+                                "folderId": "folder-b",
+                            },
+                            {
+                                "displayName": "Item3",
+                                "id": "id-3",
+                                "type": "Notebook",
+                                "folderId": "folder-a",
+                            },
+                        ]
+                    }
+                ),
+            },
+        )
+
+    folder_api_calls = 0
+
+    def mock_get_workspace_folders(ws):
+        nonlocal folder_api_calls
+        folder_api_calls += 1
+        return [folder_a, folder_b]
+
+    monkeypatch.setattr(workspace_api, "ls_workspace_items", mock_ls_workspace_items)
+    monkeypatch.setattr(mem_store, "get_workspace_folders", mock_get_workspace_folders)
+
+    items = mem_store.get_workspace_items(workspace)
+
+    assert folder_api_calls == 1
+    assert [item.path for item in items] == [
+        "/ws_name.Workspace/FolderA.Folder/Item1.Reflex",
+        "/ws_name.Workspace/FolderB.Folder/Item2.Reflex",
+        "/ws_name.Workspace/FolderA.Folder/Item3.Notebook",
+    ]

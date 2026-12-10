@@ -164,21 +164,21 @@ def print_output_format(
 
 
 def print_done(text: str, to_stderr: bool = False) -> None:
-    # Escape the text to avoid HTML injection and parsing issues
+    # Escape the text for prompt_toolkit HTML parsing, but keep plain text for fallback output
     escaped_text = html.escape(text)
     _safe_print_formatted_text(
-        f"\n<ansigreen>*</ansigreen> {escaped_text}", escaped_text, to_stderr
+        f"\n<ansigreen>*</ansigreen> {escaped_text}", text, to_stderr
     )
 
 
 def print_warning(text: str, command: Optional[str] = None) -> None:
-    # Escape the text to avoid HTML injection and parsing issues
+    # Escape the text for prompt_toolkit HTML parsing, but keep plain text for fallback output
     text = text.rstrip(".")
     escaped_text = html.escape(text)
     command_text = f"{command}: " if command else ""
     _safe_print_formatted_text(
         f"<ansiyellow>!</ansiyellow> {command_text}{escaped_text}",
-        escaped_text,
+        f"{command_text}{text}",
         to_stderr=True,
     )
 
@@ -225,12 +225,13 @@ def print_output_error(
 
 
 def print_info(text, command: Optional[str] = None) -> None:
-    # Escape the text to avoid HTML injection and parsing issues
-    escaped_text = html.escape(text.rstrip("."))
+    # Escape the text for prompt_toolkit HTML parsing, but keep plain text for fallback output
+    clean_text = text.rstrip(".")
+    escaped_text = html.escape(clean_text)
     command_text = f"{command}: " if command else ""
     _safe_print_formatted_text(
         f"<ansiblue>*</ansiblue> {command_text}{escaped_text}",
-        escaped_text,
+        f"{command_text}{clean_text}",
         to_stderr=True,
     )
 

@@ -987,3 +987,21 @@ def test_print_version_seccess():
     ui.print_version()
     ui.print_version(None)
     # Just verify it doesn't crash - output verification would require mocking
+
+
+def test_print_done_and_warning_fallback_preserves_plain_quotes(capsys):
+    """Non-TTY fallback must emit plain quotes rather than HTML entities."""
+    with patch(
+        "prompt_toolkit.print_formatted_text", side_effect=RuntimeError("no tty")
+    ):
+        ui.print_done(
+            "Created monitor 'Demo' -> subscribe \"/Ws.Workspace/Act.Reflex/id\""
+        )
+        ui.print_warning("Skipping 'Empty.Reflex'")
+
+    captured = capsys.readouterr()
+    assert "&#x27;" not in captured.out and "&quot;" not in captured.out
+    assert "Created monitor 'Demo'" in captured.out
+    assert 'subscribe "/Ws.Workspace/Act.Reflex/id"' in captured.out
+    assert "&#x27;" not in captured.err
+    assert "Skipping 'Empty.Reflex'" in captured.err
