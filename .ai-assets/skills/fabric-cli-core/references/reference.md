@@ -811,33 +811,35 @@ fab table vacuum "Data.Workspace/LH.Lakehouse/Tables/temp_data" --retain_n_hours
 
 ## Monitor Commands
 
-Discover and subscribe to Microsoft Fabric Activator (`.Reflex`) rule activation events.
+Discover and continuously monitor business/data event and alert rules (`.Reflex` items) in Fabric workspaces.
 
-### monitor list - List Activator Rules
+### monitor list - List Monitorable Rules
 
 ```bash
-fab monitor list "Workspace.Workspace/MyActivator.Reflex" [--json]
+fab monitor list "Workspace.Workspace/MyAlerts.Reflex" [--json]
 ```
 
 ### monitor subscribe - Subscribe to Rule Activation Events
 
 ```bash
-# Default (--poll --poll-mode one-time): waits for next batch, prints normalized NDJSON, saves cursor, exits 0
-fab monitor subscribe "Workspace.Workspace/MyActivator.Reflex/<rule-name-or-id>"
+# Standard continuous monitoring (omit --poll/--poll-mode/--start-from/--no-cursor):
+# waits for the next batch, prints normalized NDJSON, saves cursor, exits 0;
+# immediately re-run the same command in a background async shell after handling each batch.
+fab monitor subscribe "Workspace.Workspace/MyAlerts.Reflex/<rule-name-or-id>"
 
-# Replay from a UTC timestamp with a named consumer or emit raw columns
-fab monitor subscribe "Workspace.Workspace/MyActivator.Reflex/<rule-name-or-id>" --consumer triage --start-from 2026-01-15T10:00:00Z --max-events 25 [--raw]
+# Advanced: historical replay from a UTC timestamp or raw verbatim server columns
+fab monitor subscribe "Workspace.Workspace/MyAlerts.Reflex/<rule-name-or-id>" --consumer triage --start-from 2026-01-15T10:00:00Z --max-events 25 [--raw]
 
-# Continuous streaming (ONLY for hosts with a dedicated streaming stdout Monitor tool)
-fab monitor subscribe "Workspace.Workspace/MyActivator.Reflex/<rule-name-or-id>" --poll-mode stream
+# Advanced: continuous streaming (ONLY for hosts with a dedicated streaming stdout Monitor tool)
+fab monitor subscribe "Workspace.Workspace/MyAlerts.Reflex/<rule-name-or-id>" --poll-mode stream
 ```
 
 ### monitor cursor - Manage Persisted Cursors
 
 ```bash
-fab monitor cursor show "Workspace.Workspace/MyActivator.Reflex/<rule-name-or-id>" [--consumer <name>] [--json]
-fab monitor cursor rewind "Workspace.Workspace/MyActivator.Reflex/<rule-name-or-id>" [--consumer <name>]
-fab monitor cursor reset "Workspace.Workspace/MyActivator.Reflex/<rule-name-or-id>" [--consumer <name>]
+fab monitor cursor show "Workspace.Workspace/MyAlerts.Reflex/<rule-name-or-id>" [--consumer <name>] [--json]
+fab monitor cursor rewind "Workspace.Workspace/MyAlerts.Reflex/<rule-name-or-id>" [--consumer <name>]
+fab monitor cursor reset "Workspace.Workspace/MyAlerts.Reflex/<rule-name-or-id>" [--consumer <name>]
 ```
 
 ## Advanced Patterns

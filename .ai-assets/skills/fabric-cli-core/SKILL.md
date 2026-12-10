@@ -130,7 +130,7 @@ Scripts are located in the `scripts/` folder of this skill.
 | `.SparkJobDefinition` | Spark job definition |
 | `.Eventstream` | Real-time event stream |
 | `.KQLDatabase` | KQL database |
-| `.Reflex` | Fabric Activator (monitor rules with `fab monitor list` / `fab monitor subscribe`) |
+| `.Reflex` | Business/data event & alert rules (discover and monitor with `fab monitor list` / `fab monitor subscribe`) |
 | `.MLModel` | ML model |
 | `.MLExperiment` | ML experiment |
 | `.Capacity` | Fabric capacity (hidden) |
@@ -153,8 +153,11 @@ For detailed command syntax and working examples, see:
 - [API Reference](./references/fab-api.md) — Direct REST API access patterns
 - [Create Workspaces](./references/create-workspaces.md) — Workspace creation workflows
 
-### Monitoring Fabric Activator events
+### Monitoring business/data events and alerts in Fabric workspaces
 
-- Discover rules in an Activator item: `fab monitor list "<ws>.Workspace/<act>.Reflex"`
-- Subscribe to rule activations (emits normalized NDJSON; defaults to `--poll --poll-mode one-time` with persistent cursor tracking): `fab monitor subscribe "<ws>.Workspace/<act>.Reflex/<rule-name-or-id>"`
-- Manage persisted cursors: `fab monitor cursor show|rewind|reset "<ws>.Workspace/<act>.Reflex/<rule-name-or-id>"`
+When a user asks to watch or react to a business/data event or alert in a Fabric workspace (even if they don't name `.Reflex` or Activator):
+
+- Find `.Reflex` items in the workspace with `fab ls "<ws>.Workspace"`, then list their rules: `fab monitor list "<ws>.Workspace/<item>.Reflex"`
+- Subscribe in a background async shell using the bare default command (omit `--poll`, `--poll-mode`, `--start-from`, and `--no-cursor` — defaults already poll in one-time mode from now and persist the local cursor): `fab monitor subscribe "<ws>.Workspace/<item>.Reflex/<rule>"`
+- For continuous monitoring, after each batch arrives and is handled, **immediately re-run the same bare `fab monitor subscribe "<ws>.Workspace/<item>.Reflex/<rule>"`** in a background async shell so subsequent alerts are never missed.
+- Manage persisted cursors when needed: `fab monitor cursor show|rewind|reset "<ws>.Workspace/<item>.Reflex/<rule>"`

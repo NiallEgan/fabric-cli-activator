@@ -161,16 +161,19 @@ def test_monitor_subscribe_help_includes_delivery_poll_modes_exit_codes_and_secu
     assert exc.value.code == 0
     text_help = capsys.readouterr().out
     text_help_flat = " ".join(text_help.split())
-    assert "--poll" in text_help_flat
-    assert "--push" in text_help_flat
-    assert "--poll-mode" in text_help_flat
+    assert 'fab monitor subscribe "<path>"' in text_help_flat
+    assert (
+        "Omit --poll, --poll-mode, --start-from, and --no-cursor for standard continuous monitoring"
+        in text_help_flat
+    )
+    assert "ALWAYS immediately re-run the same bare" in text_help_flat
+    assert "do not stop after the first firing" in text_help_flat
     assert "ONLY pass `--poll-mode stream`" in text_help_flat
     assert "Claude Code's Monitor tool" in text_help_flat
     assert "GitHub Copilot CLI" in text_help_flat
     assert 'mode="async"' in text_help_flat
     assert "NEVER wake you" in text_help_flat
     assert "read_bash/read_powershell" in text_help_flat
-    assert "re-arm" in text_help_flat
     assert "HistoryExpired" in text_help_flat
     assert "fab monitor cursor reset" in text_help_flat
     assert "fab auth login" in text_help_flat
@@ -185,15 +188,20 @@ def test_monitor_subscribe_help_includes_delivery_poll_modes_exit_codes_and_secu
     assert payload["command"] == "monitor subscribe"
     data = payload["result"]["data"][0]
     notes_joined = " ".join(data["notes"])
+    assert 'fab monitor subscribe "<path>"' in notes_joined
+    assert (
+        "Omit --poll, --poll-mode, --start-from, and --no-cursor for standard continuous monitoring"
+        in notes_joined
+    )
+    assert "ALWAYS immediately re-run the same bare" in notes_joined
+    assert "do not stop after the first firing" in notes_joined
     assert "--poll" in notes_joined
     assert "--push" in notes_joined
     assert "--raw" in notes_joined
     assert "ONLY pass --poll-mode stream" in notes_joined
-    assert "one-time (default)" in notes_joined
     assert "GitHub Copilot CLI" in notes_joined
-    assert "NEVER wake you" in notes_joined
+    assert "NEVER wake" in notes_joined
     assert "read_bash/read_powershell" in notes_joined
-    assert "re-arm" in notes_joined
     assert "untrusted" in notes_joined.lower()
     assert "fab monitor cursor reset" in notes_joined
     poll_mode_flag = next(f for f in data["flags"] if f["name"] == "--poll-mode")
