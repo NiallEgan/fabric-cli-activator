@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT License.
 
-"""Cursor inspection and management commands (`fab event cursor show|rewind|reset`)."""
+"""Cursor inspection and management commands (`fab monitor cursor show|rewind|reset`)."""
 
 from argparse import Namespace
 from typing import Optional
@@ -11,12 +11,12 @@ from fabric_cli.client.fab_api_event import (
     EventTransportClient,
     McpEventClient,
 )
-from fabric_cli.commands.event.fab_event_cursor_store import (
+from fabric_cli.commands.monitor.fab_monitor_cursor_store import (
     CursorKey,
     CursorRecord,
     CursorStore,
 )
-from fabric_cli.commands.event.fab_event_path import resolve_event_target
+from fabric_cli.commands.monitor.fab_monitor_path import resolve_monitor_target
 from fabric_cli.core import fab_constant
 from fabric_cli.core.fab_exceptions import FabricCLIError
 from fabric_cli.errors import ErrorMessages
@@ -26,7 +26,7 @@ from fabric_cli.utils import fab_ui
 def _validate_consumer(consumer: str) -> str:
     if not consumer or not consumer.strip():
         raise FabricCLIError(
-            ErrorMessages.Event.invalid_consumer(consumer),
+            ErrorMessages.Monitor.invalid_consumer(consumer),
             fab_constant.ERROR_INVALID_INPUT,
         )
     return consumer
@@ -48,7 +48,7 @@ def _resolve_target_for_cursor(
         return owned_client
 
     try:
-        target = resolve_event_target(args.path, _get_client)
+        target = resolve_monitor_target(args.path, _get_client)
     except EventClientError as exc:
         raise FabricCLIError(exc.message, exc.error_code) from exc
     finally:
@@ -90,7 +90,7 @@ def show_cursor(
     if record is None:
         fab_ui.print_output_format(
             args,
-            message=ErrorMessages.Event.cursor_not_found(display_path, key.consumer),
+            message=ErrorMessages.Monitor.cursor_not_found(display_path, key.consumer),
         )
         return
 
@@ -125,7 +125,7 @@ def reset_cursor(
     cursor_store: Optional[CursorStore] = None,
     client: Optional[EventTransportClient] = None,
 ) -> None:
-    """Remove the persisted cursor so the next monitor run starts fresh."""
+    """Remove the persisted cursor so the next subscribe run starts fresh."""
     store = cursor_store if cursor_store is not None else CursorStore()
     key, display_path = _resolve_target_for_cursor(args, client)
     removed = store.reset_cursor(key)
@@ -137,5 +137,5 @@ def reset_cursor(
     else:
         fab_ui.print_output_format(
             args,
-            message=ErrorMessages.Event.cursor_not_found(display_path, key.consumer),
+            message=ErrorMessages.Monitor.cursor_not_found(display_path, key.consumer),
         )

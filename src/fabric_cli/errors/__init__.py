@@ -7,11 +7,11 @@ from .common import CommonErrors
 from .config import ConfigErrors
 from .context import ContextErrors
 from .cp import CpErrors
-from .event import EventErrors
 from .find import FindErrors
 from .hierarchy import HierarchyErrors
 from .labels import LabelsErrors
 from .mkdir import MkdirErrors
+from .monitor import MonitorErrors
 from .mv import MvErrors
 from .start_stop import StartStopErrors
 from .table import TableErrors
@@ -24,11 +24,11 @@ class ErrorMessages:
     Config = ConfigErrors
     Context = ContextErrors
     Cp = CpErrors
-    Event = EventErrors
     Find = FindErrors
     Hierarchy = HierarchyErrors
     Labels = LabelsErrors
     Mkdir = MkdirErrors
+    Monitor = MonitorErrors
     Mv = MvErrors
     StartStop = StartStopErrors
     Table = TableErrors

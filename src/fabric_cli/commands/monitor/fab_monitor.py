@@ -1,27 +1,28 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT License.
 
-"""Command entrypoints for `fab event`."""
+"""Command entrypoints for `fab monitor`."""
 
 import sys
 from argparse import Namespace
 
-from fabric_cli.commands.event import fab_event_cursor as event_cursor
-from fabric_cli.commands.event import fab_event_monitor as event_monitor
+from fabric_cli.commands.monitor import fab_monitor_cursor as monitor_cursor
+from fabric_cli.commands.monitor import fab_monitor_list as monitor_list
+from fabric_cli.commands.monitor import fab_monitor_subscribe as monitor_subscribe
 from fabric_cli.core import fab_constant
 from fabric_cli.core.fab_decorators import handle_exceptions, set_command_context
 from fabric_cli.core.fab_exceptions import FabricCLIError
 
 
 @set_command_context()
-def _run_monitor_with_context(args: Namespace) -> int:
-    return event_monitor.run_monitor(args)
+def _run_subscribe_with_context(args: Namespace) -> int:
+    return monitor_subscribe.run_subscribe(args)
 
 
-def monitor_command(args: Namespace) -> int:
-    """Execute `fab event monitor` with stderr-only error reporting."""
+def subscribe_command(args: Namespace) -> int:
+    """Execute `fab monitor subscribe` with stderr-only error reporting."""
     try:
-        return _run_monitor_with_context(args)
+        return _run_subscribe_with_context(args)
     except FabricCLIError as exc:
         sys.stderr.write(f"{exc}\n")
         sys.stderr.flush()
@@ -35,17 +36,23 @@ def monitor_command(args: Namespace) -> int:
 
 @handle_exceptions()
 @set_command_context()
+def list_command(args: Namespace) -> None:
+    monitor_list.list_rules(args)
+
+
+@handle_exceptions()
+@set_command_context()
 def cursor_show_command(args: Namespace) -> None:
-    event_cursor.show_cursor(args)
+    monitor_cursor.show_cursor(args)
 
 
 @handle_exceptions()
 @set_command_context()
 def cursor_rewind_command(args: Namespace) -> None:
-    event_cursor.rewind_cursor(args)
+    monitor_cursor.rewind_cursor(args)
 
 
 @handle_exceptions()
 @set_command_context()
 def cursor_reset_command(args: Namespace) -> None:
-    event_cursor.reset_cursor(args)
+    monitor_cursor.reset_cursor(args)

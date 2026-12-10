@@ -16,13 +16,13 @@ from fabric_cli.parsers import fab_api_parser as api_parser
 from fabric_cli.parsers import fab_auth_parser as auth_parser
 from fabric_cli.parsers import fab_config_parser as config_parser
 from fabric_cli.parsers import fab_describe_parser as describe_parser
-from fabric_cli.parsers import fab_event_parser as event_parser
 from fabric_cli.parsers import fab_extension_parser as extension_parser
 from fabric_cli.parsers import fab_find_parser as find_parser
 from fabric_cli.parsers import fab_fs_parser as fs_parser
 from fabric_cli.parsers import fab_global_params
 from fabric_cli.parsers import fab_jobs_parser as jobs_parser
 from fabric_cli.parsers import fab_labels_parser as labels_parser
+from fabric_cli.parsers import fab_monitor_parser as monitor_parser
 from fabric_cli.parsers import fab_tables_parser as tables_parser
 from fabric_cli.utils import fab_error_parser as utils_error_parser
 from fabric_cli.utils import fab_ui
@@ -101,8 +101,8 @@ class CustomArgumentParser(argparse.ArgumentParser):
 
         help_functions = {
             "acl": lambda: acls_parser.show_help(argparse.Namespace()),
-            "event": lambda: event_parser.show_help(argparse.Namespace()),
-            "cursor": lambda: event_parser.show_cursor_help(argparse.Namespace()),
+            "monitor": lambda: monitor_parser.show_help(argparse.Namespace()),
+            "cursor": lambda: monitor_parser.show_cursor_help(argparse.Namespace()),
             "job": lambda: jobs_parser.show_help(argparse.Namespace()),
             "label": lambda: labels_parser.show_help(argparse.Namespace()),
             "table": lambda: tables_parser.show_help(argparse.Namespace()),
@@ -197,7 +197,7 @@ def create_parser_and_subparsers():
     fs_parser.register_unassign_parser(subparsers)  # unassign
 
     jobs_parser.register_parser(subparsers)  # jobs
-    event_parser.register_parser(subparsers)  # events
+    monitor_parser.register_parser(subparsers)  # monitor
     tables_parser.register_parser(subparsers)  # tables
     acls_parser.register_parser(subparsers)  # acls
     labels_parser.register_parser(subparsers)  # labels

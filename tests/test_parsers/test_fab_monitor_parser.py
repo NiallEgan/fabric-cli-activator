@@ -1,0 +1,184 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+"""Parser and help tests for `fab monitor` commands."""
+
+import json
+
+import pytest
+
+from fabric_cli.core.fab_commands import Command
+from fabric_cli.core.fab_parser_setup import (
+    CustomArgumentParser,
+    create_parser_and_subparsers,
+)
+
+
+@pytest.fixture
+def parser() -> CustomArgumentParser:
+    return create_parser_and_subparsers()[0]
+
+
+def test_old_event_command_group_is_removed(parser: CustomArgumentParser) -> None:
+    with pytest.raises(SystemExit) as exc:
+        parser.parse_args(["event", "--help"])
+    assert exc.value.code == 2
+
+
+def test_monitor_subscribe_parser_defaults_success(
+    parser: CustomArgumentParser,
+) -> None:
+    args = parser.parse_args(
+        [
+            "monitor",
+            "subscribe",
+            "MyWs.Workspace/MyAct.Reflex/11111111-2222-3333-4444-555555555555",
+        ]
+    )
+    assert args.command == "monitor"
+    assert args.monitor_command == "subscribe"
+    assert args.path == [
+        "MyWs.Workspace/MyAct.Reflex/11111111-2222-3333-4444-555555555555"
+    ]
+    assert args.poll is False
+    assert args.push is False
+    assert args.poll_mode is None
+    assert args.max_events == 50
+    assert args.consumer == "default"
+    assert args.start_from is None
+    assert args.no_cursor is False
+    assert Command.get_command_path(args) == "monitor subscribe"
+
+
+def test_monitor_subscribe_parser_explicit_poll_and_push_flags_success(
+    parser: CustomArgumentParser,
+) -> None:
+    poll_args = parser.parse_args(
+        [
+            "monitor",
+            "subscribe",
+            "MyWs.Workspace/Sub.Folder/MyAct.Reflex/HighCpu",
+            "--poll",
+            "--poll-mode",
+            "one-time",
+            "--max-events",
+            "25",
+            "--consumer",
+            "triage",
+            "--start-from",
+            "2026-01-15T10:00:00Z",
+            "--no-cursor",
+        ]
+    )
+    assert poll_args.poll is True
+    assert poll_args.push is False
+    assert poll_args.poll_mode == "one-time"
+    assert poll_args.max_events == 25
+    assert poll_args.consumer == "triage"
+    assert poll_args.start_from == "2026-01-15T10:00:00Z"
+    assert poll_args.no_cursor is True
+
+    push_args = parser.parse_args(
+        [
+            "monitor",
+            "subscribe",
+            "MyWs.Workspace/MyAct.Reflex/11111111-2222-3333-4444-555555555555",
+            "--push",
+        ]
+    )
+    assert push_args.push is True
+    assert push_args.poll is False
+
+
+@pytest.mark.parametrize(
+    "bad_flags",
+    [
+        ["--poll", "--push"],
+        ["--poll-mode", "wait"],
+        ["--poll-mode", "invalid"],
+        ["--mode", "stream"],
+        ["--max-events", "0"],
+        ["--max-events", "-5"],
+        ["--timeout", "30"],
+    ],
+)
+def test_monitor_subscribe_parser_invalid_flags_failure(
+    parser: CustomArgumentParser, bad_flags: list[str]
+) -> None:
+    with pytest.raises(SystemExit) as exc:
+        parser.parse_args(
+            ["monitor", "subscribe", "MyWs.Workspace/MyAct.Reflex/rule1", *bad_flags]
+        )
+    assert exc.value.code == 2
+
+
+def test_monitor_list_parser_with_and_without_path_success(
+    parser: CustomArgumentParser,
+) -> None:
+    args_with_path = parser.parse_args(
+        ["monitor", "list", "MyWs.Workspace/MyAct.Reflex", "--json"]
+    )
+    assert args_with_path.command == "monitor"
+    assert args_with_path.monitor_command == "list"
+    assert args_with_path.path == ["MyWs.Workspace/MyAct.Reflex"]
+    assert args_with_path.output_format == "json"
+    assert Command.get_command_path(args_with_path) == "monitor list"
+
+    args_default = parser.parse_args(["monitor", "list"])
+    assert args_default.path == ["."]
+    assert Command.get_command_path(args_default) == "monitor list"
+
+
+@pytest.mark.parametrize("subcmd", ["show", "rewind", "reset"])
+def test_monitor_cursor_parser_subcommands_success(
+    parser: CustomArgumentParser, subcmd: str
+) -> None:
+    args = parser.parse_args(
+        [
+            "monitor",
+            "cursor",
+            subcmd,
+            "MyWs.Workspace/MyAct.Reflex/11111111-2222-3333-4444-555555555555",
+            "--consumer",
+            "worker-1",
+        ]
+    )
+    assert args.command == "monitor"
+    assert args.monitor_command == "cursor"
+    assert args.cursor_command == subcmd
+    assert args.consumer == "worker-1"
+    assert Command.get_command_path(args) == f"monitor cursor {subcmd}"
+
+
+def test_monitor_subscribe_help_includes_delivery_poll_modes_exit_codes_and_security(
+    parser: CustomArgumentParser, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as exc:
+        parser.parse_args(["monitor", "subscribe", "--help"])
+    assert exc.value.code == 0
+    text_help = capsys.readouterr().out
+    assert "--poll" in text_help
+    assert "--push" in text_help
+    assert "--poll-mode" in text_help
+    assert "stream" in text_help
+    assert "one-time" in text_help
+    assert "re-arm" in text_help
+    assert "HistoryExpired" in text_help
+    assert "fab monitor cursor reset" in text_help
+    assert "fab auth login" in text_help
+    assert "--timeout" not in text_help
+    assert "untrusted" in text_help.lower()
+
+    with pytest.raises(SystemExit) as exc_json:
+        parser.parse_args(["monitor", "subscribe", "--help", "--json"])
+    assert exc_json.value.code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["command"] == "monitor subscribe"
+    notes_joined = " ".join(payload["result"]["data"][0]["notes"])
+    assert "--poll" in notes_joined
+    assert "--push" in notes_joined
+    assert "--poll-mode stream" in notes_joined
+    assert "--poll-mode one-time" in notes_joined
+    assert "re-arm" in notes_joined
+    assert "untrusted" in notes_joined.lower()
+    assert "fab monitor cursor reset" in notes_joined

@@ -163,7 +163,7 @@ class ConsumerLock:
             if time.monotonic() >= deadline:
                 os.close(fd)
                 raise FabricCLIError(
-                    ErrorMessages.Event.cursor_locked(self._consumer, self._rule_id),
+                    ErrorMessages.Monitor.cursor_locked(self._consumer, self._rule_id),
                     fab_constant.ERROR_CURSOR_LOCKED,
                 )
             time.sleep(0.02)
@@ -287,7 +287,7 @@ class CursorStore:
 
         When `record_previous` is True (e.g., after emitting a non-empty event batch)
         and an existing cursor differs from `new_cursor`, the prior cursor is preserved
-        in `previousCursor` to support `fab event cursor rewind`.
+        in `previousCursor` to support `fab monitor cursor rewind`.
         """
         norm = key.normalized()
         storage_key = norm.storage_key()
@@ -327,7 +327,7 @@ class CursorStore:
                 existing = all_records.get(storage_key)
                 if existing is None or not existing.get("cursor"):
                     raise FabricCLIError(
-                        ErrorMessages.Event.cursor_not_found(
+                        ErrorMessages.Monitor.cursor_not_found(
                             display_path, norm.consumer
                         ),
                         fab_constant.ERROR_NOT_FOUND,
@@ -335,7 +335,7 @@ class CursorStore:
                 prev = existing.get("previousCursor")
                 if not prev:
                     raise FabricCLIError(
-                        ErrorMessages.Event.cursor_no_previous(
+                        ErrorMessages.Monitor.cursor_no_previous(
                             display_path, norm.consumer
                         ),
                         fab_constant.ERROR_INVALID_OPERATION,

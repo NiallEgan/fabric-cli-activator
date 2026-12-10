@@ -85,7 +85,7 @@ class EventAuthError(EventClientError):
         http_status: Optional[int] = None,
     ) -> None:
         super().__init__(
-            message or ErrorMessages.Event.auth_refresh_failed(),
+            message or ErrorMessages.Monitor.auth_refresh_failed(),
             fab_constant.ERROR_AUTHENTICATION_FAILED,
             is_transient=False,
             http_status=http_status,
@@ -174,10 +174,10 @@ def acquire_silent_fabric_token() -> str:
             fab_constant.SCOPE_FABRIC_DEFAULT, interactive_renew=False
         )
     except FabricCLIError as exc:
-        raise EventAuthError(ErrorMessages.Event.auth_refresh_failed()) from exc
+        raise EventAuthError(ErrorMessages.Monitor.auth_refresh_failed()) from exc
 
     if not token:
-        raise EventAuthError(ErrorMessages.Event.auth_refresh_failed())
+        raise EventAuthError(ErrorMessages.Monitor.auth_refresh_failed())
     return str(token)
 
 
@@ -407,7 +407,7 @@ class McpEventClient(EventTransportClient):
         from fabric_cli.core.fab_context import Context as FabContext
 
         fab_context = FabContext()
-        ctxt_cmd = fab_context.command or "event monitor"
+        ctxt_cmd = fab_context.command or "monitor subscribe"
         headers = {
             "Authorization": f"Bearer {token}",
             "Accept": "application/json, text/event-stream",
@@ -465,7 +465,7 @@ class McpEventClient(EventTransportClient):
             response.headers,
             response.text,
             start_time,
-            "event monitor",
+            "monitor subscribe",
         )
 
         session_id = response.headers.get("Mcp-Session-Id")
@@ -477,7 +477,7 @@ class McpEventClient(EventTransportClient):
 
         if status == 401:
             raise EventAuthError(
-                ErrorMessages.Event.auth_refresh_failed(),
+                ErrorMessages.Monitor.auth_refresh_failed(),
                 http_status=401,
             )
         if status == 403:

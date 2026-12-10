@@ -39,11 +39,12 @@ commands:
           - gateway
           - connection
   
-  event:
+  monitor:
     supported_items:
       - reflex
     subcommands:
-      monitor:
+      subscribe:
+      list:
       cursor_show:
       cursor_rewind:
       cursor_reset:

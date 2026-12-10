@@ -1,16 +1,17 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT License.
 
-"""Unit tests for Fabric Activator event path parsing and resolution."""
+"""Unit tests for Fabric Activator monitor path parsing and resolution."""
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
 from fabric_cli.client.fab_api_event import EventTransportClient, PollResult, RuleInfo
-from fabric_cli.commands.event.fab_event_path import (
-    resolve_event_target,
-    split_event_path,
+from fabric_cli.commands.monitor.fab_monitor_path import (
+    resolve_monitor_target,
+    resolve_reflex_item,
+    split_monitor_path,
 )
 from fabric_cli.core import fab_constant
 from fabric_cli.core.fab_exceptions import FabricCLIError
@@ -60,16 +61,8 @@ def _make_reflex_item(nested: bool = False) -> Item:
             "MyWs.Workspace/Sub.Folder/MyAct.Reflex",
             RULE_ID,
         ),
-        (
-            f"./{RULE_ID}",
-            ".",
-            RULE_ID,
-        ),
-        (
-            RULE_ID,
-            None,
-            RULE_ID,
-        ),
+        (f"./{RULE_ID}", ".", RULE_ID),
+        (RULE_ID, None, RULE_ID),
         (
             r"/MyWs.Workspace/MyAct.Reflex/Rule\/With\/Slash",
             "/MyWs.Workspace/MyAct.Reflex",
@@ -82,12 +75,12 @@ def _make_reflex_item(nested: bool = False) -> Item:
         ),
     ],
 )
-def test_split_event_path_valid_success(
+def test_split_monitor_path_valid_success(
     raw_path: str | list[str],
     expected_parent: str | None,
     expected_rule: str,
 ) -> None:
-    parent, rule = split_event_path(raw_path)
+    parent, rule = split_monitor_path(raw_path)
     assert parent == expected_parent
     assert rule == expected_rule
 
@@ -105,13 +98,48 @@ def test_split_event_path_valid_success(
         f"MyWs.Workspace/Sub.Folder/MyAct.Reflex/{RULE_ID}/extra/more",
     ],
 )
-def test_split_event_path_invalid_failure(bad_path: str) -> None:
+def test_split_monitor_path_invalid_failure(bad_path: str) -> None:
     with pytest.raises(FabricCLIError) as exc:
-        split_event_path(bad_path)
+        split_monitor_path(bad_path)
     assert exc.value.status_code == fab_constant.ERROR_INVALID_PATH
 
 
-def test_resolve_event_target_guid_no_list_rules_call_success() -> None:
+def test_resolve_reflex_item_success() -> None:
+    reflex = _make_reflex_item(nested=True)
+    with patch(
+        "fabric_cli.core.fab_handle_context.get_command_context",
+        return_value=reflex,
+    ) as mock_ctx:
+        resolved = resolve_reflex_item(["/MyWs.Workspace/Sub.Folder/MyAct.Reflex"])
+
+    mock_ctx.assert_called_once_with("/MyWs.Workspace/Sub.Folder/MyAct.Reflex")
+    assert resolved.workspace_id == WS_ID
+    assert resolved.artifact_id == ACT_ID
+
+
+def test_resolve_reflex_item_rejects_non_reflex_and_workspace() -> None:
+    tenant = Tenant("tenant", "00000000-0000-0000-0000-000000000000")
+    ws = Workspace("MyWs", WS_ID, tenant, "Workspace")
+    notebook = Item("MyNb", ACT_ID, ws, "Notebook")
+
+    with patch(
+        "fabric_cli.core.fab_handle_context.get_command_context",
+        return_value=notebook,
+    ):
+        with pytest.raises(FabricCLIError) as exc_nb:
+            resolve_reflex_item("/MyWs.Workspace/MyNb.Notebook")
+    assert exc_nb.value.status_code == fab_constant.ERROR_UNSUPPORTED_ITEM_TYPE
+
+    with patch(
+        "fabric_cli.core.fab_handle_context.get_command_context",
+        return_value=ws,
+    ):
+        with pytest.raises(FabricCLIError) as exc_ws:
+            resolve_reflex_item("/MyWs.Workspace")
+    assert exc_ws.value.status_code == fab_constant.ERROR_INVALID_PATH
+
+
+def test_resolve_monitor_target_guid_no_list_rules_call_success() -> None:
     reflex = _make_reflex_item(nested=True)
     client = _StubClient([])
 
@@ -119,7 +147,7 @@ def test_resolve_event_target_guid_no_list_rules_call_success() -> None:
         "fabric_cli.core.fab_handle_context.get_command_context",
         return_value=reflex,
     ) as mock_ctx:
-        target = resolve_event_target(
+        target = resolve_monitor_target(
             f"/MyWs.Workspace/Sub.Folder/MyAct.Reflex/{RULE_ID}",
             lambda: client,
         )
@@ -131,7 +159,7 @@ def test_resolve_event_target_guid_no_list_rules_call_success() -> None:
     assert client.list_rules_calls == []
 
 
-def test_resolve_event_target_rule_name_via_list_rules_success() -> None:
+def test_resolve_monitor_target_rule_name_via_list_rules_success() -> None:
     reflex = _make_reflex_item()
     client = _StubClient(
         [
@@ -144,8 +172,7 @@ def test_resolve_event_target_rule_name_via_list_rules_success() -> None:
         "fabric_cli.core.fab_handle_context.get_command_context",
         return_value=reflex,
     ):
-        # Case-insensitive fallback match
-        target = resolve_event_target(
+        target = resolve_monitor_target(
             "/MyWs.Workspace/MyAct.Reflex/highcpurule",
             lambda: client,
         )
@@ -154,45 +181,36 @@ def test_resolve_event_target_rule_name_via_list_rules_success() -> None:
     assert client.list_rules_calls == [(WS_ID, ACT_ID)]
 
 
-def test_resolve_event_target_rule_name_not_found_failure() -> None:
+def test_resolve_monitor_target_rule_name_not_found_and_ambiguous_failure() -> None:
     reflex = _make_reflex_item()
-    client = _StubClient([RuleInfo(rule_id=RULE_ID, name="OtherRule")])
-
+    client_missing = _StubClient([RuleInfo(rule_id=RULE_ID, name="OtherRule")])
     with patch(
         "fabric_cli.core.fab_handle_context.get_command_context",
         return_value=reflex,
     ):
-        with pytest.raises(FabricCLIError) as exc:
-            resolve_event_target(
-                "/MyWs.Workspace/MyAct.Reflex/MissingRule",
-                lambda: client,
+        with pytest.raises(FabricCLIError) as exc_nf:
+            resolve_monitor_target(
+                "/MyWs.Workspace/MyAct.Reflex/MissingRule", lambda: client_missing
             )
+    assert exc_nf.value.status_code == fab_constant.ERROR_NOT_FOUND
 
-    assert exc.value.status_code == fab_constant.ERROR_NOT_FOUND
-
-
-def test_resolve_event_target_rule_name_ambiguous_failure() -> None:
-    reflex = _make_reflex_item()
-    client = _StubClient(
+    client_dup = _StubClient(
         [
             RuleInfo(rule_id=RULE_ID, name="DupRule"),
             RuleInfo(rule_id=RULE_ID_2, name="DupRule"),
         ]
     )
-
     with patch(
         "fabric_cli.core.fab_handle_context.get_command_context",
         return_value=reflex,
     ):
-        with pytest.raises(FabricCLIError) as exc:
-            resolve_event_target(
-                "/MyWs.Workspace/MyAct.Reflex/DupRule",
-                lambda: client,
+        with pytest.raises(FabricCLIError) as exc_dup:
+            resolve_monitor_target(
+                "/MyWs.Workspace/MyAct.Reflex/DupRule", lambda: client_dup
             )
-
-    assert exc.value.status_code == fab_constant.ERROR_INVALID_INPUT
-    assert RULE_ID in exc.value.message
-    assert RULE_ID_2 in exc.value.message
+    assert exc_dup.value.status_code == fab_constant.ERROR_INVALID_INPUT
+    assert RULE_ID in exc_dup.value.message
+    assert RULE_ID_2 in exc_dup.value.message
 
 
 @pytest.mark.parametrize(
@@ -203,7 +221,7 @@ def test_resolve_event_target_rule_name_ambiguous_failure() -> None:
         "MyWs.Workspace/MyAct.Reflex",
     ],
 )
-def test_resolve_event_target_missing_rule_id_fails(item_only_path: str) -> None:
+def test_resolve_monitor_target_missing_rule_id_fails(item_only_path: str) -> None:
     tenant = Tenant("tenant", "00000000-0000-0000-0000-000000000000")
     ws = Workspace("MyWs", WS_ID, tenant, "Workspace")
     client = _StubClient([])
@@ -213,13 +231,13 @@ def test_resolve_event_target_missing_rule_id_fails(item_only_path: str) -> None
         return_value=ws,
     ):
         with pytest.raises(FabricCLIError) as exc:
-            resolve_event_target(item_only_path, lambda: client)
+            resolve_monitor_target(item_only_path, lambda: client)
 
     assert exc.value.status_code == fab_constant.ERROR_INVALID_PATH
     assert "Missing rule ID" in exc.value.message
 
 
-def test_resolve_event_target_non_reflex_item_fails() -> None:
+def test_resolve_monitor_target_non_reflex_item_fails() -> None:
     tenant = Tenant("tenant", "00000000-0000-0000-0000-000000000000")
     ws = Workspace("MyWs", WS_ID, tenant, "Workspace")
     notebook = Item("MyNb", ACT_ID, ws, "Notebook")
@@ -230,38 +248,22 @@ def test_resolve_event_target_non_reflex_item_fails() -> None:
         return_value=notebook,
     ):
         with pytest.raises(FabricCLIError) as exc:
-            resolve_event_target(
-                f"/MyWs.Workspace/MyNb.Notebook/{RULE_ID}",
-                lambda: client,
+            resolve_monitor_target(
+                f"/MyWs.Workspace/MyNb.Notebook/{RULE_ID}", lambda: client
             )
 
     assert exc.value.status_code == fab_constant.ERROR_UNSUPPORTED_ITEM_TYPE
     assert ".Notebook" in exc.value.message
 
 
-def test_resolve_event_target_relative_when_cd_in_reflex_success(
+def test_resolve_monitor_target_relative_when_cd_in_reflex_success(
     reset_context,
 ) -> None:
     reflex = _make_reflex_item()
     reset_context._context = reflex
     client = _StubClient([])
 
-    target = resolve_event_target(RULE_ID, lambda: client)
+    target = resolve_monitor_target(RULE_ID, lambda: client)
     assert target.workspace_id == WS_ID
     assert target.artifact_id == ACT_ID
     assert target.rule_id == RULE_ID
-
-
-def test_resolve_event_target_single_reflex_segment_when_cd_in_workspace_fails(
-    reset_context,
-) -> None:
-    tenant = Tenant("tenant", "00000000-0000-0000-0000-000000000000")
-    ws = Workspace("MyWs", WS_ID, tenant, "Workspace")
-    reset_context._context = ws
-    client = _StubClient([])
-
-    with pytest.raises(FabricCLIError) as exc:
-        resolve_event_target("MyAct.Reflex", lambda: client)
-
-    assert exc.value.status_code == fab_constant.ERROR_INVALID_PATH
-    assert "Missing rule ID" in exc.value.message

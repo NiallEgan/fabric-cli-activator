@@ -2,8 +2,8 @@
 # Licensed under the MIT License.
 
 
-class EventErrors:
-    """Error messages for Fabric Activator event monitoring and cursor commands."""
+class MonitorErrors:
+    """Error messages for Fabric Activator monitor commands."""
 
     @staticmethod
     def missing_rule_id(path: str) -> str:
@@ -13,16 +13,23 @@ class EventErrors:
         )
 
     @staticmethod
-    def invalid_event_path(path: str) -> str:
+    def invalid_monitor_path(path: str) -> str:
         return (
-            f"Invalid event path '{path}'. "
+            f"Invalid monitor path '{path}'. "
             "Expected '<workspace>.Workspace/[<folder>.Folder/]<activator>.Reflex/<ruleId-or-name>'"
+        )
+
+    @staticmethod
+    def invalid_reflex_item_path(path: str) -> str:
+        return (
+            f"Invalid Activator path '{path}'. "
+            "Expected '<workspace>.Workspace/[<folder>.Folder/]<activator>.Reflex'"
         )
 
     @staticmethod
     def unsupported_item_type(item_type: str) -> str:
         return (
-            f"Event monitoring is only supported for Activator (.Reflex) items, "
+            f"Monitor commands are only supported for Activator (.Reflex) items, "
             f"got '.{item_type}'"
         )
 
@@ -37,6 +44,17 @@ class EventErrors:
     @staticmethod
     def invalid_consumer(consumer: str) -> str:
         return f"Invalid --consumer '{consumer}'. Consumer name must be non-empty"
+
+    @staticmethod
+    def push_not_implemented() -> str:
+        return (
+            "Webhook-based '--push' delivery is not implemented yet. "
+            "Use '--poll' (default) instead"
+        )
+
+    @staticmethod
+    def poll_mode_requires_poll() -> str:
+        return "'--poll-mode' cannot be combined with '--push'"
 
     @staticmethod
     def auth_refresh_failed() -> str:
@@ -60,7 +78,7 @@ class EventErrors:
     @staticmethod
     def cursor_locked(consumer: str, rule_id: str) -> str:
         return (
-            f"Another event monitor already holds the cursor lock for rule '{rule_id}' "
+            f"Another monitor already holds the cursor lock for rule '{rule_id}' "
             f"and consumer '{consumer}'. Use a distinct '--consumer <name>' for an independent watcher"
         )
 
@@ -80,5 +98,5 @@ class EventErrors:
         consumer_flag = f" --consumer {consumer}" if consumer != "default" else ""
         return (
             f"{message}. Saved cursor was preserved and NOT auto-reset. "
-            f"To start fresh, run: fab event cursor reset {path}{consumer_flag}"
+            f"To start fresh, run: fab monitor cursor reset {path}{consumer_flag}"
         )

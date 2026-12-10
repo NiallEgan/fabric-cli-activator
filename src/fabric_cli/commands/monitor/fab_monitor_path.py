@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT License.
 
-"""Filespace path parsing and resolution for Fabric Activator event rules."""
+"""Filespace path parsing and resolution for Fabric Activator monitor commands."""
 
 import re
 from dataclasses import dataclass
@@ -21,7 +21,16 @@ _UNESCAPED_SLASH_RE = re.compile(r"(?<!\\)/")
 
 
 @dataclass(frozen=True)
-class ResolvedEventTarget:
+class ResolvedReflexItem:
+    """Fully resolved Activator (.Reflex) item target."""
+
+    workspace_id: str
+    artifact_id: str
+    item_path: str
+
+
+@dataclass(frozen=True)
+class ResolvedMonitorTarget:
     """Fully resolved Activator rule target."""
 
     workspace_id: str
@@ -31,8 +40,8 @@ class ResolvedEventTarget:
     display_path: str
 
 
-def split_event_path(raw_path: str | list[str]) -> tuple[Optional[str], str]:
-    """Split a Fabric event rule path into `(item_parent_path, rule_segment)`.
+def split_monitor_path(raw_path: str | list[str]) -> tuple[Optional[str], str]:
+    """Split a Fabric monitor rule path into `(item_parent_path, rule_segment)`.
 
     Examples:
         "/MyWs.Workspace/MyAct.Reflex/<ruleId>" -> ("/MyWs.Workspace/MyAct.Reflex", "<ruleId>")
@@ -47,11 +56,10 @@ def split_event_path(raw_path: str | list[str]) -> tuple[Optional[str], str]:
     normalized = utils.process_nargs(raw_path).strip()
     if not normalized:
         raise FabricCLIError(
-            ErrorMessages.Event.invalid_event_path(normalized),
+            ErrorMessages.Monitor.invalid_monitor_path(normalized),
             fab_constant.ERROR_INVALID_PATH,
         )
 
-    # Strip trailing unescaped slashes
     while (
         len(normalized) > 1
         and normalized.endswith("/")
@@ -61,7 +69,7 @@ def split_event_path(raw_path: str | list[str]) -> tuple[Optional[str], str]:
 
     if normalized == "/":
         raise FabricCLIError(
-            ErrorMessages.Event.invalid_event_path(normalized),
+            ErrorMessages.Monitor.invalid_monitor_path(normalized),
             fab_constant.ERROR_INVALID_PATH,
         )
 
@@ -72,7 +80,7 @@ def split_event_path(raw_path: str | list[str]) -> tuple[Optional[str], str]:
         single = unescaped_segments[0]
         if single in ("", ".", ".."):
             raise FabricCLIError(
-                ErrorMessages.Event.missing_rule_id(normalized),
+                ErrorMessages.Monitor.missing_rule_id(normalized),
                 fab_constant.ERROR_INVALID_PATH,
             )
         return None, single
@@ -83,15 +91,14 @@ def split_event_path(raw_path: str | list[str]) -> tuple[Optional[str], str]:
 
     if not rule_segment or rule_segment in (".", ".."):
         raise FabricCLIError(
-            ErrorMessages.Event.missing_rule_id(normalized),
+            ErrorMessages.Monitor.missing_rule_id(normalized),
             fab_constant.ERROR_INVALID_PATH,
         )
 
-    # Reject extra path segments after `<activator>.Reflex/<ruleId>`
-    for idx, seg in enumerate(parent_unescaped[:-1]):
+    for seg in parent_unescaped[:-1]:
         if seg.lower().endswith(f".{ItemType.REFLEX.value.lower()}"):
             raise FabricCLIError(
-                ErrorMessages.Event.invalid_event_path(normalized),
+                ErrorMessages.Monitor.invalid_monitor_path(normalized),
                 fab_constant.ERROR_INVALID_PATH,
             )
 
@@ -113,10 +120,46 @@ def _is_item_type_segment(segment: str) -> Optional[ItemType]:
         return None
 
 
-def resolve_event_target(
+def resolve_reflex_item(raw_path: str | list[str]) -> ResolvedReflexItem:
+    """Resolve `<workspace>.Workspace/[<folder>.Folder/]<activator>.Reflex` for `monitor list`."""
+    normalized = utils.process_nargs(raw_path).strip() or "."
+    context = handle_context.get_command_context(normalized)
+
+    if not isinstance(context, Item):
+        raise FabricCLIError(
+            ErrorMessages.Monitor.invalid_reflex_item_path(normalized),
+            fab_constant.ERROR_INVALID_PATH,
+        )
+
+    if context.item_type != ItemType.REFLEX:
+        raise FabricCLIError(
+            ErrorMessages.Monitor.unsupported_item_type(context.item_type.value),
+            fab_constant.ERROR_UNSUPPORTED_ITEM_TYPE,
+        )
+
+    context.check_command_support(Command.MONITOR_LIST)
+
+    workspace_id = context.workspace.id
+    artifact_id = context.id
+    if not workspace_id or not artifact_id:
+        raise FabricCLIError(
+            ErrorMessages.Common.resource_not_found(
+                {"type": "Reflex", "name": context.name}
+            ),
+            fab_constant.ERROR_NOT_FOUND,
+        )
+
+    return ResolvedReflexItem(
+        workspace_id=workspace_id,
+        artifact_id=artifact_id,
+        item_path=context.path,
+    )
+
+
+def resolve_monitor_target(
     raw_path: str | list[str],
     client_factory: Callable[[], EventTransportClient],
-) -> ResolvedEventTarget:
+) -> ResolvedMonitorTarget:
     """Resolve `Workspace.Workspace/[Folder.Folder/]Activator.Reflex/<ruleId-or-name>`.
 
     Supports absolute paths, `~/` personal workspace paths, nested folders, and
@@ -124,7 +167,7 @@ def resolve_event_target(
     a `.Reflex` item). Fails if `/<ruleId>` is missing or the item is not `.Reflex`.
     """
     display_path = utils.process_nargs(raw_path).strip()
-    parent_path, rule_segment = split_event_path(raw_path)
+    parent_path, rule_segment = split_monitor_path(raw_path)
 
     if parent_path is None:
         from fabric_cli.core.fab_context import Context
@@ -136,46 +179,45 @@ def resolve_event_target(
             item_type = _is_item_type_segment(rule_segment)
             if item_type == ItemType.REFLEX:
                 raise FabricCLIError(
-                    ErrorMessages.Event.missing_rule_id(display_path),
+                    ErrorMessages.Monitor.missing_rule_id(display_path),
                     fab_constant.ERROR_INVALID_PATH,
                 )
             if item_type is not None:
                 raise FabricCLIError(
-                    ErrorMessages.Event.unsupported_item_type(item_type.value),
+                    ErrorMessages.Monitor.unsupported_item_type(item_type.value),
                     fab_constant.ERROR_UNSUPPORTED_ITEM_TYPE,
                 )
             raise FabricCLIError(
-                ErrorMessages.Event.missing_rule_id(display_path),
+                ErrorMessages.Monitor.missing_rule_id(display_path),
                 fab_constant.ERROR_INVALID_PATH,
             )
     else:
         parent_ctx = handle_context.get_command_context(parent_path)
         if not isinstance(parent_ctx, Item):
-            # The user supplied a path ending at a workspace/folder/item without `/<ruleId>`
             item_type = _is_item_type_segment(rule_segment)
             if item_type == ItemType.REFLEX:
                 raise FabricCLIError(
-                    ErrorMessages.Event.missing_rule_id(display_path),
+                    ErrorMessages.Monitor.missing_rule_id(display_path),
                     fab_constant.ERROR_INVALID_PATH,
                 )
             if item_type is not None:
                 raise FabricCLIError(
-                    ErrorMessages.Event.unsupported_item_type(item_type.value),
+                    ErrorMessages.Monitor.unsupported_item_type(item_type.value),
                     fab_constant.ERROR_UNSUPPORTED_ITEM_TYPE,
                 )
             raise FabricCLIError(
-                ErrorMessages.Event.invalid_event_path(display_path),
+                ErrorMessages.Monitor.invalid_monitor_path(display_path),
                 fab_constant.ERROR_INVALID_PATH,
             )
         item = parent_ctx
 
     if item.item_type != ItemType.REFLEX:
         raise FabricCLIError(
-            ErrorMessages.Event.unsupported_item_type(item.item_type.value),
+            ErrorMessages.Monitor.unsupported_item_type(item.item_type.value),
             fab_constant.ERROR_UNSUPPORTED_ITEM_TYPE,
         )
 
-    item.check_command_support(Command.EVENT_MONITOR)
+    item.check_command_support(Command.MONITOR_SUBSCRIBE)
 
     workspace_id = item.workspace.id
     artifact_id = item.id
@@ -199,7 +241,7 @@ def resolve_event_target(
             item_path=item.path,
         )
 
-    return ResolvedEventTarget(
+    return ResolvedMonitorTarget(
         workspace_id=workspace_id,
         artifact_id=artifact_id,
         rule_id=rule_id,
@@ -219,18 +261,17 @@ def _resolve_rule_name(
     """Resolve a non-GUID rule display name to its GUID via `list_rules`."""
     rules = client.list_rules(workspace_id, artifact_id)
 
-    # Prefer exact match on rule name or ID, then case-insensitive name match
     exact = [r for r in rules if r.name == rule_name or r.rule_id == rule_name]
     matches = exact or [r for r in rules if r.name.lower() == rule_name.lower()]
 
     if not matches:
         raise FabricCLIError(
-            ErrorMessages.Event.rule_not_found(rule_name, item_path),
+            ErrorMessages.Monitor.rule_not_found(rule_name, item_path),
             fab_constant.ERROR_NOT_FOUND,
         )
     if len(matches) > 1:
         raise FabricCLIError(
-            ErrorMessages.Event.rule_name_ambiguous(
+            ErrorMessages.Monitor.rule_name_ambiguous(
                 rule_name, [m.rule_id for m in matches]
             ),
             fab_constant.ERROR_INVALID_INPUT,

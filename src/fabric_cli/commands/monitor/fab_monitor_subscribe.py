@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT License.
 
-"""Polling loop for `fab event monitor` (`stream` and `wait` modes)."""
+"""Subscription polling loop for `fab monitor subscribe` (`--poll` / `--push`)."""
 
 import json
 import sys
@@ -20,10 +20,13 @@ from fabric_cli.client.fab_api_event import (
     McpEventClient,
     acquire_silent_fabric_token,
 )
-from fabric_cli.commands.event.fab_event_cursor_store import CursorKey, CursorStore
-from fabric_cli.commands.event.fab_event_path import (
-    ResolvedEventTarget,
-    resolve_event_target,
+from fabric_cli.commands.monitor.fab_monitor_cursor_store import (
+    CursorKey,
+    CursorStore,
+)
+from fabric_cli.commands.monitor.fab_monitor_path import (
+    ResolvedMonitorTarget,
+    resolve_monitor_target,
 )
 from fabric_cli.core import fab_constant
 from fabric_cli.core.fab_exceptions import FabricCLIError
@@ -38,7 +41,7 @@ def validate_start_from(value: str) -> str:
     """Validate that `--start-from` is a UTC ISO 8601 timestamp ending in Z or +00:00."""
     if not value or not (value.endswith("Z") or value.endswith("+00:00")):
         raise FabricCLIError(
-            ErrorMessages.Event.invalid_start_from(value),
+            ErrorMessages.Monitor.invalid_start_from(value),
             fab_constant.ERROR_INVALID_INPUT,
         )
     try:
@@ -48,7 +51,7 @@ def validate_start_from(value: str) -> str:
             raise ValueError("Missing UTC timezone")
     except ValueError as exc:
         raise FabricCLIError(
-            ErrorMessages.Event.invalid_start_from(value),
+            ErrorMessages.Monitor.invalid_start_from(value),
             fab_constant.ERROR_INVALID_INPUT,
         ) from exc
     return value
@@ -76,7 +79,7 @@ def _compute_backoff(
     return float(exp_backoff)
 
 
-def run_monitor(
+def run_subscribe(
     args: Namespace,
     *,
     client: Optional[EventTransportClient] = None,
@@ -86,11 +89,27 @@ def run_monitor(
     stderr: Optional[TextIO] = None,
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> int:
-    """Run the `fab event monitor` command and return its process exit code."""
+    """Run the `fab monitor subscribe` command and return its process exit code."""
     out = stdout if stdout is not None else sys.stdout
     err = stderr if stderr is not None else sys.stderr
 
-    mode: str = getattr(args, "mode", "stream")
+    use_push: bool = bool(getattr(args, "push", False))
+    explicit_poll_mode: Optional[str] = getattr(args, "poll_mode", None)
+
+    if use_push:
+        if explicit_poll_mode is not None:
+            _write_stderr(
+                f"[{fab_constant.ERROR_INVALID_INPUT}] {ErrorMessages.Monitor.poll_mode_requires_poll()}",
+                err,
+            )
+            return fab_constant.EXIT_CODE_CANCELLED_OR_MISUSE_BUILTINS
+        _write_stderr(
+            f"[{fab_constant.ERROR_NOT_SUPPORTED}] {ErrorMessages.Monitor.push_not_implemented()}",
+            err,
+        )
+        return fab_constant.EXIT_CODE_CANCELLED_OR_MISUSE_BUILTINS
+
+    poll_mode: str = explicit_poll_mode or "stream"
     max_events: int = getattr(args, "max_events", 50)
     consumer: str = getattr(args, "consumer", "default")
     start_from: Optional[str] = getattr(args, "start_from", None)
@@ -98,7 +117,7 @@ def run_monitor(
 
     if not consumer or not consumer.strip():
         _write_stderr(
-            f"[{fab_constant.ERROR_INVALID_INPUT}] {ErrorMessages.Event.invalid_consumer(consumer)}",
+            f"[{fab_constant.ERROR_INVALID_INPUT}] {ErrorMessages.Monitor.invalid_consumer(consumer)}",
             err,
         )
         return fab_constant.EXIT_CODE_CANCELLED_OR_MISUSE_BUILTINS
@@ -129,7 +148,7 @@ def run_monitor(
         return owned_client
 
     try:
-        target: ResolvedEventTarget = resolve_event_target(args.path, _get_client)
+        target: ResolvedMonitorTarget = resolve_monitor_target(args.path, _get_client)
     except EventAuthError as exc:
         _write_stderr(f"[{exc.error_code}] {exc.message}", err)
         return fab_constant.EXIT_CODE_AUTHORIZATION_REQUIRED
@@ -173,7 +192,7 @@ def run_monitor(
             elif start_from is not None:
                 _write_stderr(
                     f"Warning: ignoring --start-from because a saved cursor already exists "
-                    f"for consumer '{consumer}'. Run 'fab event cursor reset {target.display_path}' to start fresh.",
+                    f"for consumer '{consumer}'. Run 'fab monitor cursor reset {target.display_path}' to start fresh.",
                     err,
                 )
 
@@ -194,7 +213,7 @@ def run_monitor(
                     return fab_constant.EXIT_CODE_AUTHORIZATION_REQUIRED
                 except EventTerminalError as exc:
                     if exc.mcp_code == MCP_ERR_HISTORY_EXPIRED:
-                        msg = ErrorMessages.Event.history_expired(
+                        msg = ErrorMessages.Monitor.history_expired(
                             exc.message, target.display_path, consumer
                         )
                         _write_stderr(f"[{exc.error_code}] {msg}", err)
@@ -226,7 +245,7 @@ def run_monitor(
                     if result.cursor is not None:
                         current_cursor = result.cursor
 
-                    if mode == "wait":
+                    if poll_mode == "one-time":
                         return fab_constant.EXIT_CODE_SUCCESS
                 else:
                     if not no_cursor and result.cursor is not None:
@@ -248,7 +267,7 @@ def run_monitor(
     except BrokenPipeError:
         return fab_constant.EXIT_CODE_SUCCESS
     except KeyboardInterrupt:
-        _write_stderr("Event monitor interrupted.", err)
+        _write_stderr("Monitor subscription interrupted.", err)
         return fab_constant.EXIT_CODE_INTERRUPTED
     finally:
         if owned_client is not None:
