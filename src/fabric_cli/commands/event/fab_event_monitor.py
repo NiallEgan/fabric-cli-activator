@@ -76,23 +76,6 @@ def _compute_backoff(
     return float(exp_backoff)
 
 
-def _sleep_with_deadline(
-    duration_sec: float,
-    deadline: Optional[float],
-    clock: Callable[[], float],
-    sleep_fn: Callable[[float], None],
-) -> bool:
-    """Sleep up to `duration_sec`, returning False if `deadline` is reached."""
-    if deadline is not None:
-        remaining = deadline - clock()
-        if remaining <= 0:
-            return False
-        sleep_fn(min(duration_sec, remaining))
-        return clock() < deadline
-    sleep_fn(duration_sec)
-    return True
-
-
 def run_monitor(
     args: Namespace,
     *,
@@ -101,7 +84,6 @@ def run_monitor(
     token_checker: Callable[[], str] = acquire_silent_fabric_token,
     stdout: Optional[TextIO] = None,
     stderr: Optional[TextIO] = None,
-    clock: Callable[[], float] = time.monotonic,
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> int:
     """Run the `fab event monitor` command and return its process exit code."""
@@ -112,7 +94,6 @@ def run_monitor(
     max_events: int = getattr(args, "max_events", 50)
     consumer: str = getattr(args, "consumer", "default")
     start_from: Optional[str] = getattr(args, "start_from", None)
-    timeout: Optional[int] = getattr(args, "timeout", None)
     no_cursor: bool = bool(getattr(args, "no_cursor", False))
 
     if not consumer or not consumer.strip():
@@ -196,15 +177,9 @@ def run_monitor(
                     err,
                 )
 
-            deadline: Optional[float] = (
-                clock() + float(timeout) if timeout is not None else None
-            )
             consecutive_errors = 0
 
             while True:
-                if deadline is not None and clock() >= deadline:
-                    return fab_constant.EXIT_CODE_TIMEOUT
-
                 try:
                     result = active_client.poll_events(
                         workspace_id=target.workspace_id,
@@ -234,8 +209,7 @@ def run_monitor(
                         f"Retrying in {backoff:.1f}s...",
                         err,
                     )
-                    if not _sleep_with_deadline(backoff, deadline, clock, sleep_fn):
-                        return fab_constant.EXIT_CODE_TIMEOUT
+                    sleep_fn(backoff)
                     continue
 
                 consecutive_errors = 0
@@ -266,8 +240,7 @@ def run_monitor(
                     continue
 
                 poll_delay = max(MIN_POLL_INTERVAL_SEC, result.next_poll_ms / 1000.0)
-                if not _sleep_with_deadline(poll_delay, deadline, clock, sleep_fn):
-                    return fab_constant.EXIT_CODE_TIMEOUT
+                sleep_fn(poll_delay)
 
     except FabricCLIError as exc:
         _write_stderr(str(exc), err)

@@ -36,7 +36,6 @@ def test_event_monitor_parser_defaults_success(parser: CustomArgumentParser) -> 
     assert args.max_events == 50
     assert args.consumer == "default"
     assert args.start_from is None
-    assert args.timeout is None
     assert args.no_cursor is False
     assert Command.get_command_path(args) == "event monitor"
 
@@ -57,8 +56,6 @@ def test_event_monitor_parser_explicit_flags_success(
             "triage",
             "--start-from",
             "2026-01-15T10:00:00Z",
-            "--timeout",
-            "120",
             "--no-cursor",
         ]
     )
@@ -66,7 +63,6 @@ def test_event_monitor_parser_explicit_flags_success(
     assert args.max_events == 25
     assert args.consumer == "triage"
     assert args.start_from == "2026-01-15T10:00:00Z"
-    assert args.timeout == 120
     assert args.no_cursor is True
 
 
@@ -76,8 +72,7 @@ def test_event_monitor_parser_explicit_flags_success(
         ["--mode", "invalid"],
         ["--max-events", "0"],
         ["--max-events", "-5"],
-        ["--timeout", "0"],
-        ["--timeout", "not-an-int"],
+        ["--timeout", "30"],
     ],
 )
 def test_event_monitor_parser_invalid_flags_failure(
@@ -124,7 +119,7 @@ def test_event_monitor_help_includes_modes_exit_codes_and_security_guidance(
     assert "re-arm" in text_help
     assert "HistoryExpired" in text_help
     assert "fab auth login" in text_help
-    assert "124" in text_help
+    assert "--timeout" not in text_help
     assert "untrusted" in text_help.lower()
 
     with pytest.raises(SystemExit) as exc_json:

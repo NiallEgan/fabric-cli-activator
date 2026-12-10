@@ -103,7 +103,6 @@ def _make_args(**overrides: Any) -> Namespace:
         "max_events": 50,
         "consumer": "default",
         "start_from": None,
-        "timeout": None,
         "no_cursor": False,
         "output_format": None,
     }
@@ -148,7 +147,6 @@ def test_wait_mode_persists_baseline_cursor_and_exits_on_first_batch(
             token_checker=lambda: "tok",
             stdout=stdout,
             stderr=stderr,
-            clock=clock,
             sleep_fn=clock.sleep,
         )
 
@@ -202,7 +200,6 @@ def test_wait_mode_start_from_sent_only_on_initial_null_cursor(
             token_checker=lambda: "tok",
             stdout=stdout,
             stderr=stderr,
-            clock=clock,
             sleep_fn=clock.sleep,
         )
 
@@ -243,7 +240,6 @@ def test_monitor_ignores_start_from_when_saved_cursor_exists(tmp_path: Path) -> 
             token_checker=lambda: "tok",
             stdout=stdout,
             stderr=stderr,
-            clock=clock,
             sleep_fn=clock.sleep,
         )
 
@@ -286,7 +282,6 @@ def test_stream_mode_drains_has_more_immediately_and_enforces_min_poll_floor(
             token_checker=lambda: "tok",
             stdout=stdout,
             stderr=stderr,
-            clock=clock,
             sleep_fn=clock.sleep,
         )
 
@@ -300,7 +295,9 @@ def test_stream_mode_drains_has_more_immediately_and_enforces_min_poll_floor(
     assert saved.previous_cursor == "c1"
 
 
-def test_wait_mode_timeout_returns_124_with_empty_stdout(tmp_path: Path) -> None:
+def test_wait_mode_polls_indefinitely_until_interrupted_with_empty_stdout(
+    tmp_path: Path,
+) -> None:
     store = CursorStore(base_dir=str(tmp_path / "events"))
     clock = _FakeClock()
     client = _ScriptedEventClient(
@@ -317,19 +314,21 @@ def test_wait_mode_timeout_returns_124_with_empty_stdout(tmp_path: Path) -> None
         return_value=_make_reflex_item(),
     ):
         rc = run_monitor(
-            _make_args(mode="wait", timeout=8),
+            _make_args(mode="wait"),
             client=client,
             cursor_store=store,
             token_checker=lambda: "tok",
             stdout=stdout,
             stderr=stderr,
-            clock=clock,
             sleep_fn=clock.sleep,
         )
 
-    assert rc == fab_constant.EXIT_CODE_TIMEOUT
+    assert rc == fab_constant.EXIT_CODE_INTERRUPTED
     assert stdout.getvalue() == ""
-    assert clock.sleeps == [5.0, 3.0]
+    assert clock.sleeps == [5.0, 5.0]
+    saved = store.get_cursor(CursorKey(WS_ID, ACT_ID, RULE_ID, "default"))
+    assert saved is not None
+    assert saved.cursor == "c0"
 
 
 def test_transient_errors_retry_with_exponential_backoff_on_stderr(
@@ -373,7 +372,6 @@ def test_transient_errors_retry_with_exponential_backoff_on_stderr(
             token_checker=lambda: "tok",
             stdout=stdout,
             stderr=stderr,
-            clock=clock,
             sleep_fn=clock.sleep,
         )
 
@@ -415,7 +413,6 @@ def test_history_expired_exits_2_and_preserves_saved_cursor(tmp_path: Path) -> N
             token_checker=lambda: "tok",
             stdout=stdout,
             stderr=stderr,
-            clock=clock,
             sleep_fn=clock.sleep,
         )
 
@@ -458,7 +455,6 @@ def test_terminal_error_403_exits_immediately_without_retry(tmp_path: Path) -> N
             token_checker=lambda: "tok",
             stdout=stdout,
             stderr=stderr,
-            clock=clock,
             sleep_fn=clock.sleep,
         )
 
