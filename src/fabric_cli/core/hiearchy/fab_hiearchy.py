@@ -8,6 +8,11 @@ from fabric_cli.core.hiearchy.fab_folder import Folder
 from fabric_cli.core.hiearchy.fab_item import Item
 from fabric_cli.core.hiearchy.fab_local_path import LocalPath
 from fabric_cli.core.hiearchy.fab_onelake_element import OneLakeItem
+from fabric_cli.core.hiearchy.fab_reflex_element import (
+    ReflexCursor,
+    ReflexCursorsContainer,
+    ReflexRule,
+)
 from fabric_cli.core.hiearchy.fab_tenant import Tenant
 from fabric_cli.core.hiearchy.fab_virtual_item import (
     ExternalDataShareVirtualItem,

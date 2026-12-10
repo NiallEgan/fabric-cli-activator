@@ -19,6 +19,7 @@ from fabric_cli.client.fab_api_event import (
 from fabric_cli.commands.monitor.fab_monitor_cursor_store import (
     CursorKey,
     CursorStore,
+    validate_consumer_name,
 )
 from fabric_cli.commands.monitor.fab_monitor_path import resolve_monitor_target
 from fabric_cli.core import fab_constant
@@ -33,12 +34,7 @@ DEFAULT_LOCK_POLL_INTERVAL_SEC = 0.05
 
 
 def _validate_consumer(consumer: str) -> str:
-    if not consumer or not consumer.strip():
-        raise FabricCLIError(
-            ErrorMessages.Monitor.invalid_consumer(consumer),
-            fab_constant.ERROR_INVALID_INPUT,
-        )
-    return consumer
+    return validate_consumer_name(consumer)
 
 
 def _terminate_process(pid: int, force: bool = False) -> bool:

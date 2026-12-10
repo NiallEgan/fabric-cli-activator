@@ -157,8 +157,13 @@ For detailed command syntax and working examples, see:
 
 When a user asks to watch or react to a business/data event or alert in a Fabric workspace (even if they don't name `.Reflex` or Activator):
 
-- Find `.Reflex` items in the workspace with `fab ls "<ws>.Workspace"`, then list their rules: `fab monitor list "<ws>.Workspace/<item>.Reflex"`
+- Find `.Reflex` items in the workspace with `fab ls "<ws>.Workspace"`, then list their rules with `fab ls "<ws>.Workspace/<item>.Reflex"` or `fab monitor list "<ws>.Workspace/<item>.Reflex"`
 - Subscribe in a background async shell using the bare default command (omit `--poll`, `--poll-mode`, `--start-from`, and `--no-cursor` — defaults already poll in one-time mode from now and persist the local cursor): `fab monitor subscribe "<ws>.Workspace/<item>.Reflex/<rule>"`
 - For continuous monitoring, after each batch arrives and is handled, **immediately re-run the same bare `fab monitor subscribe "<ws>.Workspace/<item>.Reflex/<rule>"`** in a background async shell so subsequent alerts are never missed.
-- Stop and tear down a subscription when the user asks to unsubscribe: `fab monitor unsubscribe "<ws>.Workspace/<item>.Reflex/<rule>"` (cleanly stops any running local poller for that rule/consumer and deletes its saved cursor; pausing via Ctrl+C or stopping a shell keeps the cursor for gap-free resume).
-- Manage persisted cursors when needed: `fab monitor cursor show|rewind|reset "<ws>.Workspace/<item>.Reflex/<rule>"`
+- Stop and tear down a subscription when the user asks to unsubscribe: `fab monitor unsubscribe "<ws>.Workspace/<item>.Reflex/<rule>"` (cleanly stops any running local poller for that rule/consumer and deletes its saved local cursor; pausing via Ctrl+C or stopping a shell keeps the cursor for gap-free resume).
+- Manage local per-consumer cursors (stored locally on this machine under `~/.config/fab/monitor/<workspaceId>/<artifactId>/<ruleId>/<consumer>.json`; never written remotely to Fabric) using standard filesystem commands on `<rule>/.cursor` (default consumer) or `<rule>/.cursors/<consumer>`:
+  - Discover: `fab ls -a "<ws>.Workspace/<item>.Reflex/<rule>"` / `fab ls "<ws>.Workspace/<item>.Reflex/<rule>/.cursors"`
+  - Inspect / check: `fab get "<ws>.Workspace/<item>.Reflex/<rule>/.cursor"` / `fab exists "<ws>.Workspace/<item>.Reflex/<rule>/.cursor"`
+  - Update / rewind: `fab set "<ws>.Workspace/<item>.Reflex/<rule>/.cursor" -q cursor -i <value|previous>`
+  - Reset / delete: `fab rm "<ws>.Workspace/<item>.Reflex/<rule>/.cursor" -f`
+  - Backup / restore: `fab cp "<ws>.Workspace/<item>.Reflex/<rule>/.cursor" ./cursor.json` / `fab cp ./cursor.json "<ws>.Workspace/<item>.Reflex/<rule>/.cursor"`

@@ -4,6 +4,7 @@
 from argparse import Namespace
 
 from fabric_cli.client import fab_api_onelake as onelake_api
+from fabric_cli.commands.monitor.fab_monitor_cursor_store import CursorStore
 from fabric_cli.core import fab_constant
 from fabric_cli.core.fab_exceptions import FabricCLIError
 from fabric_cli.core.hiearchy.fab_folder import Folder
@@ -11,6 +12,8 @@ from fabric_cli.core.hiearchy.fab_hiearchy import (
     FabricElement,
     Item,
     OneLakeItem,
+    ReflexCursor,
+    ReflexRule,
     VirtualItem,
     VirtualWorkspaceItem,
     Workspace,
@@ -26,15 +29,31 @@ def exec_command(args: Namespace, context: FabricElement) -> None:
         or isinstance(context, VirtualWorkspaceItem)
         or isinstance(context, VirtualItem)
         or isinstance(context, Folder)
+        or isinstance(context, ReflexRule)
     ):
         _check_if_element_exists(context, args)
+    elif isinstance(context, ReflexCursor):
+        _check_if_reflex_cursor_exists(context, args)
     elif isinstance(context, OneLakeItem):
         _check_if_onelake_file_or_directory_exists(context, args)
 
 
 # Workspaces and Items
 def _check_if_element_exists(element: FabricElement, args: Namespace) -> None:
-    text_message = fab_constant.INFO_EXISTS_TRUE if element.id else fab_constant.INFO_EXISTS_FALSE
+    text_message = (
+        fab_constant.INFO_EXISTS_TRUE if element.id else fab_constant.INFO_EXISTS_FALSE
+    )
+    utils_ui.print_output_format(args, message=text_message)
+
+
+def _check_if_reflex_cursor_exists(
+    context: ReflexCursor, args: Namespace, *, cursor_store: CursorStore | None = None
+) -> None:
+    store = cursor_store if cursor_store is not None else CursorStore()
+    exists = store.get_cursor(context.cursor_key) is not None
+    text_message = (
+        fab_constant.INFO_EXISTS_TRUE if exists else fab_constant.INFO_EXISTS_FALSE
+    )
     utils_ui.print_output_format(args, message=text_message)
 
 
@@ -52,7 +71,6 @@ def _check_if_onelake_file_or_directory_exists(
         utils_ui.print_output_format(args, message=fab_constant.INFO_EXISTS_TRUE)
     except FabricCLIError as e:
         if e.status_code == fab_constant.ERROR_NOT_FOUND:
-            utils_ui.print_output_format(args, message=fab_constant.INFO_EXISTS_FALSE
-            )
+            utils_ui.print_output_format(args, message=fab_constant.INFO_EXISTS_FALSE)
         else:
             raise e

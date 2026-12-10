@@ -43,7 +43,27 @@ class MonitorErrors:
 
     @staticmethod
     def invalid_consumer(consumer: str) -> str:
-        return f"Invalid --consumer '{consumer}'. Consumer name must be non-empty"
+        return (
+            f"Invalid --consumer '{consumer}'. Consumer name must be non-empty, "
+            "must not start with '.', and cannot contain path separators or reserved characters"
+        )
+
+    @staticmethod
+    def invalid_cursor_property(query: str) -> str:
+        return (
+            f"Only '-q cursor' can be updated on a local monitor cursor, got '{query}'"
+        )
+
+    @staticmethod
+    def invalid_cursor_value() -> str:
+        return "Cursor value must be a non-empty string (or 'previous' to rewind)"
+
+    @staticmethod
+    def invalid_cursor_file(path: str) -> str:
+        return (
+            f"Local cursor file '{path}' must be a JSON object containing a non-empty "
+            "'cursor' string"
+        )
 
     @staticmethod
     def push_not_implemented() -> str:
@@ -109,8 +129,12 @@ class MonitorErrors:
 
     @staticmethod
     def history_expired(message: str, path: str, consumer: str) -> str:
-        consumer_flag = f" --consumer {consumer}" if consumer != "default" else ""
+        cursor_path = (
+            f"{path}/.cursor"
+            if consumer == "default"
+            else f"{path}/.cursors/{consumer}"
+        )
         return (
             f"{message}. Saved cursor was preserved and NOT auto-reset. "
-            f"To start fresh, run: fab monitor cursor reset {path}{consumer_flag}"
+            f"To start fresh, run: fab rm {cursor_path} -f"
         )

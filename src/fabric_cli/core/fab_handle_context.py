@@ -14,6 +14,7 @@ from fabric_cli.core.fab_commands import Command
 from fabric_cli.core.fab_exceptions import FabricCLIError
 from fabric_cli.core.fab_types import (
     FabricElementType,
+    ItemType,
     LakehouseFolders,
     OneLakeItemType,
     VirtualItemContainerType,
@@ -28,6 +29,9 @@ from fabric_cli.core.hiearchy.fab_hiearchy import (
     Item,
     LocalPath,
     OneLakeItem,
+    ReflexCursor,
+    ReflexCursorsContainer,
+    ReflexRule,
     Tenant,
     VirtualItem,
     VirtualItemContainer,
@@ -75,12 +79,18 @@ def get_command_context(
         # Special cases for root and parent are handled here to avoid unnecessary API calls
         if path == "/" or path == "/..":
             from fabric_cli.core.fab_context import Context
+
             local_context: FabricElement = Context().get_tenant()
         elif path_type == "relative":
             from fabric_cli.core.fab_context import Context
-            local_context = process_relative_path(Context().context, path, raise_error)
+
+            local_context = process_relative_path(
+                Context().context, path, raise_error, supports_local_path
+            )
         else:
-            local_context = process_absolute_path(path, raise_error)
+            local_context = process_absolute_path(
+                path, raise_error, supports_local_path
+            )
 
         if isinstance(local_context, VirtualItemContainer) or isinstance(
             local_context, VirtualItem
@@ -101,13 +111,15 @@ def get_command_context(
             utils_ui.print_grey(
                 f"{local_path} not found in Fabric, checking local file system"
             )
+            parent_dir = os.path.dirname(local_path) or "."
             # If the local path exists in the local file system, return the local path
             if os.path.exists(local_path) and os.access(local_path, os.R_OK):
                 return LocalPath(local_path)
-            # IF the parent directory of the local path exists in the local file system, return the local path
-            elif not raise_error and os.path.exists(
-                os.path.dirname(local_path)
-                and os.access(os.path.dirname(local_path), os.W_OK)
+            # If the parent directory of the local path exists in the local file system, return the local path
+            elif (
+                not raise_error
+                and os.path.exists(parent_dir)
+                and os.access(parent_dir, os.W_OK)
             ):
                 return LocalPath(local_path)
 
@@ -115,7 +127,10 @@ def get_command_context(
 
 
 def process_path_part(
-    path_parts: deque[str], context: deque[FabricElement], raise_error: bool = True
+    path_parts: deque[str],
+    context: deque[FabricElement],
+    raise_error: bool = True,
+    supports_local_path: bool = False,
 ) -> FabricElement:
     """Process the path parts and determine the context"""
 
@@ -130,10 +145,14 @@ def process_path_part(
             # Return to parent context (tenant is the root context)
             if cur_ctxt.type != FabricElementType.TENANT:
                 context.pop()
-            return process_path_part(path_parts, context, raise_error)
+            return process_path_part(
+                path_parts, context, raise_error, supports_local_path
+            )
         case "." | "":
             # Return to the same context
-            return process_path_part(path_parts, context, raise_error)
+            return process_path_part(
+                path_parts, context, raise_error, supports_local_path
+            )
         case x if re.match("\\.\\.\\.+", x):
             # Invalid path
             raise FabricCLIError(
@@ -142,7 +161,12 @@ def process_path_part(
         case _:
             # Process the part of the path depending on the context
             return process_context_path(
-                path_part, path_parts, context, cur_ctxt, raise_error
+                path_part,
+                path_parts,
+                context,
+                cur_ctxt,
+                raise_error,
+                supports_local_path,
             )
 
 
@@ -152,16 +176,19 @@ def process_context_path(
     context: deque[FabricElement],
     cur_ctxt: FabricElement,
     raise_error: bool = True,
+    supports_local_path: bool = False,
 ) -> FabricElement:
     if isinstance(cur_ctxt, Tenant):
         return _handle_path_in_tenant(
-            path_part, path_parts, cur_ctxt, context, raise_error
+            path_part, path_parts, cur_ctxt, context, raise_error, supports_local_path
         )
     elif isinstance(cur_ctxt, Workspace):
-        return _handle_path_in_ws(path_part, path_parts, cur_ctxt, context, raise_error)
+        return _handle_path_in_ws(
+            path_part, path_parts, cur_ctxt, context, raise_error, supports_local_path
+        )
     elif isinstance(cur_ctxt, Folder):
         return _handle_path_in_folder(
-            path_part, path_parts, cur_ctxt, context, raise_error
+            path_part, path_parts, cur_ctxt, context, raise_error, supports_local_path
         )
     elif isinstance(cur_ctxt, VirtualWorkspace):
         return _handle_path_in_vws(
@@ -169,7 +196,7 @@ def process_context_path(
         )
     elif isinstance(cur_ctxt, Item):
         return _handle_path_in_item(
-            path_part, path_parts, cur_ctxt, context, raise_error
+            path_part, path_parts, cur_ctxt, context, raise_error, supports_local_path
         )
     elif isinstance(cur_ctxt, VirtualItemContainer):
         return _handle_path_in_vic(
@@ -179,6 +206,14 @@ def process_context_path(
         return _handle_path_in_onelake(
             path_part, path_parts, cur_ctxt, context, raise_error
         )
+    elif isinstance(cur_ctxt, ReflexRule):
+        return _handle_path_in_reflex_rule(
+            path_part, path_parts, cur_ctxt, context, raise_error, supports_local_path
+        )
+    elif isinstance(cur_ctxt, ReflexCursorsContainer):
+        return _handle_path_in_reflex_cursors(
+            path_part, path_parts, cur_ctxt, context, raise_error, supports_local_path
+        )
     else:
         raise FabricCLIError(
             ErrorMessages.Common.traversing_not_supported(cur_ctxt.path),
@@ -186,21 +221,29 @@ def process_context_path(
         )
 
 
-def process_absolute_path(path: str, raise_error=True) -> FabricElement:
+def process_absolute_path(
+    path: str, raise_error: bool = True, supports_local_path: bool = False
+) -> FabricElement:
     """Process absolute path and return the corresponding context."""
     # Split the path into parts. The path separator is "/", but should be ignored if it is part of the name of the element, in which case it should be escaped with "\".
     path_parts = deque(x.replace("\\", "").strip() for x in re.split(r"(?<!\\)/", path))
     context_stack: deque[FabricElement] = deque(maxlen=len(path_parts))
     from fabric_cli.core.fab_context import Context
+
     context_stack.append(Context().get_tenant())
 
-    local_context = process_path_part(path_parts, context_stack, raise_error)
+    local_context = process_path_part(
+        path_parts, context_stack, raise_error, supports_local_path
+    )
 
     return local_context
 
 
 def process_relative_path(
-    context: FabricElement, path: str, raise_error=True
+    context: FabricElement,
+    path: str,
+    raise_error: bool = True,
+    supports_local_path: bool = False,
 ) -> FabricElement:
     """Process relative path and return the corresponding context."""
 
@@ -225,7 +268,9 @@ def process_relative_path(
     # Add the tenant to the context stack
     context_stack.appendleft(context)
 
-    local_context = process_path_part(path_parts, context_stack, raise_error)
+    local_context = process_path_part(
+        path_parts, context_stack, raise_error, supports_local_path
+    )
 
     return local_context
 
@@ -234,9 +279,11 @@ def get_personal_workspace_name() -> str:
     """Get the personal workspace name."""
     # Personal workspace name is only available in interactive mode
     from fabric_cli.core.fab_auth import FabAuth
+
     if FabAuth().get_identity_type() == "user":
         # Personal workspace is the only workspace that is not in the format <name>.Workspace but <name>.Personal
         from fabric_cli.core.fab_context import Context
+
         _workspaces = mem_store.get_workspaces(Context().get_tenant())
         for ws in _workspaces:
             if ws.ws_type == WorkspaceType.PERSONAL:
@@ -438,6 +485,7 @@ def _handle_path_in_tenant(
     tenant: Tenant,
     context: deque[FabricElement],
     raise_error,
+    supports_local_path: bool = False,
 ) -> FabricElement:
     elem_type_str = path_part
     if not path_part.startswith("."):
@@ -448,14 +496,16 @@ def _handle_path_in_tenant(
         elem = None
     match elem:
         case FabricElementType.WORKSPACE:
-            (ws_name, ws_type) = Workspace.validate_name(path_part)
+            ws_name, ws_type = Workspace.validate_name(path_part)
             full_ws_name = f"{ws_name}.{ws_type.value}"
             ws_id = _get_workspace_id(tenant, full_ws_name, raise_error)
             workspace = Workspace(ws_name, ws_id, tenant, ws_type.value)
             context.append(workspace)
-            return process_path_part(path_parts, context, raise_error)
+            return process_path_part(
+                path_parts, context, raise_error, supports_local_path
+            )
         case FabricElementType.VIRTUAL_WORKSPACE:
-            (vws_name, type) = VirtualWorkspace.validate_name(path_part)
+            vws_name, type = VirtualWorkspace.validate_name(path_part)
             if type not in [
                 VirtualWorkspaceType.CAPACITY,
                 VirtualWorkspaceType.CONNECTION,
@@ -468,7 +518,9 @@ def _handle_path_in_tenant(
                 )
             vws = VirtualWorkspace(vws_name, None, tenant)
             context.append(vws)
-            return process_path_part(path_parts, context, raise_error)
+            return process_path_part(
+                path_parts, context, raise_error, supports_local_path
+            )
 
         case _:
             _path = f"/{path_part}"
@@ -484,6 +536,7 @@ def _handle_path_in_ws(
     workspace: Workspace,
     context: deque[FabricElement],
     raise_error,
+    supports_local_path: bool = False,
 ) -> FabricElement:
     ws_id = workspace.id
     if ws_id is None:
@@ -502,14 +555,16 @@ def _handle_path_in_ws(
         elem = None
     match elem:
         case FabricElementType.ITEM:
-            (item_name, item_type) = Item.validate_name(path_part)
+            item_name, item_type = Item.validate_name(path_part)
             item_full_name = f"{item_name}.{item_type.value}"
             _item_id = _get_item_id(workspace, item_full_name, raise_error)
             item = Item(item_name, _item_id, workspace, str(item_type))
             context.append(item)
-            return process_path_part(path_parts, context, raise_error)
+            return process_path_part(
+                path_parts, context, raise_error, supports_local_path
+            )
         case FabricElementType.VIRTUAL_ITEM_CONTAINER:
-            (vic_name, vic_type) = VirtualItemContainer.validate_name(path_part)
+            vic_name, vic_type = VirtualItemContainer.validate_name(path_part)
             if vic_type not in [
                 VirtualItemContainerType.SPARK_POOL,
                 VirtualItemContainerType.MANAGED_IDENTITY,
@@ -523,14 +578,18 @@ def _handle_path_in_ws(
             vic = VirtualItemContainer(vic_name, None, workspace)
             context.append(vic)
 
-            return process_path_part(path_parts, context, raise_error)
+            return process_path_part(
+                path_parts, context, raise_error, supports_local_path
+            )
         case FabricElementType.FOLDER:
-            (folder_name, folder_type) = Folder.validate_name(path_part)
+            folder_name, folder_type = Folder.validate_name(path_part)
             folder_full_name = f"{folder_name}.{folder_type}"
             _folder_id = _get_folder_id(workspace, folder_full_name, raise_error)
             folder = Folder(folder_name, _folder_id, workspace)
             context.append(folder)
-            return process_path_part(path_parts, context, raise_error)
+            return process_path_part(
+                path_parts, context, raise_error, supports_local_path
+            )
         case _:
             _path = f"{workspace.path}/{path_part}"
             raise FabricCLIError(
@@ -540,7 +599,12 @@ def _handle_path_in_ws(
 
 
 def _handle_path_in_folder(
-    path_part, path_parts, folder: Folder, context: deque[FabricElement], raise_error
+    path_part,
+    path_parts,
+    folder: Folder,
+    context: deque[FabricElement],
+    raise_error,
+    supports_local_path: bool = False,
 ) -> FabricElement:
     folder_id = folder.id
     if folder_id is None:
@@ -555,19 +619,23 @@ def _handle_path_in_folder(
         elem = None
     match elem:
         case FabricElementType.ITEM:
-            (item_name, item_type) = Item.validate_name(path_part)
+            item_name, item_type = Item.validate_name(path_part)
             item_full_name = f"{item_name}.{item_type.value}"
             _item_id = _get_item_id(folder.workspace, item_full_name, raise_error)
             item = Item(item_name, _item_id, folder, str(item_type))
             context.append(item)
-            return process_path_part(path_parts, context, raise_error)
+            return process_path_part(
+                path_parts, context, raise_error, supports_local_path
+            )
         case FabricElementType.FOLDER:
-            (folder_name, folder_type) = Folder.validate_name(path_part)
+            folder_name, folder_type = Folder.validate_name(path_part)
             folder_full_name = f"{folder_name}.{folder_type}"
             _folder_id = _get_nested_folder_id(folder, folder_full_name, raise_error)
             folder = Folder(folder_name, _folder_id, folder)
             context.append(folder)
-            return process_path_part(path_parts, context, raise_error)
+            return process_path_part(
+                path_parts, context, raise_error, supports_local_path
+            )
         case _:
             _path = f"{folder.path}/{path_part}"
             raise FabricCLIError(
@@ -577,11 +645,14 @@ def _handle_path_in_folder(
 
 
 def _handle_path_in_item(
-    path_part, path_parts, item: Item, context: deque[FabricElement], raise_error
+    path_part,
+    path_parts,
+    item: Item,
+    context: deque[FabricElement],
+    raise_error,
+    supports_local_path: bool = False,
 ) -> FabricElement:
-    # Only support traversing into onelake items.
-    # Onelake items are items which support the FS_LS command
-
+    # Support traversing into items that implement FS_LS (OneLake items and .Reflex items)
     item.check_command_support(Command.FS_LS)
     item_id = item.id
     if item_id is None:
@@ -591,6 +662,12 @@ def _handle_path_in_item(
             ),
             fab_constant.ERROR_NOT_FOUND,
         )
+
+    if item.item_type == ItemType.REFLEX:
+        return _handle_path_in_reflex(
+            path_part, path_parts, item, context, raise_error, supports_local_path
+        )
+
     # Get the folders of the item
     item_folders = item.get_folders()
     folder = next(
@@ -608,7 +685,106 @@ def _handle_path_in_item(
     onelake_folder = OneLakeItem(folder, "0000", item, OneLakeItemType.FOLDER)
     context.append(onelake_folder)
 
-    return process_path_part(path_parts, context, raise_error)
+    return process_path_part(path_parts, context, raise_error, supports_local_path)
+
+
+def _handle_path_in_reflex(
+    path_part: str,
+    path_parts: deque[str],
+    item: Item,
+    context: deque[FabricElement],
+    raise_error: bool,
+    supports_local_path: bool = False,
+) -> FabricElement:
+    if path_part.startswith("."):
+        raise FabricCLIError(
+            ErrorMessages.Monitor.missing_rule_id(f"{item.path}/{path_part}"),
+            fab_constant.ERROR_INVALID_PATH,
+        )
+
+    if utils.is_valid_guid(path_part):
+        rule = ReflexRule(path_part, path_part, item)
+    else:
+        from fabric_cli.commands.monitor.fab_monitor_path import (
+            resolve_reflex_rule_info,
+        )
+
+        try:
+            rule_info = resolve_reflex_rule_info(
+                workspace_id=item.workspace.id,
+                artifact_id=item.id,
+                rule_ref=path_part,
+                item_path=item.path,
+            )
+            rule = ReflexRule(
+                rule_info.name or path_part,
+                rule_info.rule_id,
+                item,
+                display_name=rule_info.name,
+            )
+        except FabricCLIError as e:
+            if (
+                not raise_error
+                and not supports_local_path
+                and len(path_parts) == 0
+                and e.status_code == fab_constant.ERROR_NOT_FOUND
+            ):
+                rule = ReflexRule(path_part, None, item)
+            else:
+                raise
+
+    context.append(rule)
+    return process_path_part(path_parts, context, raise_error, supports_local_path)
+
+
+def _handle_path_in_reflex_rule(
+    path_part: str,
+    path_parts: deque[str],
+    rule: ReflexRule,
+    context: deque[FabricElement],
+    raise_error: bool,
+    supports_local_path: bool = False,
+) -> FabricElement:
+    if rule.id is None:
+        raise FabricCLIError(
+            ErrorMessages.Monitor.rule_not_found(rule.short_name, rule.item.path),
+            fab_constant.ERROR_NOT_FOUND,
+        )
+
+    lowered = path_part.lower()
+    if lowered == ReflexCursorsContainer.CONTAINER_NAME:
+        container = ReflexCursorsContainer(rule)
+        context.append(container)
+        return process_path_part(path_parts, context, raise_error, supports_local_path)
+    if lowered == ReflexCursor.SHORTHAND_NAME:
+        cursor = ReflexCursor(ReflexCursor.DEFAULT_CONSUMER, rule, is_shorthand=True)
+        context.append(cursor)
+        return process_path_part(path_parts, context, raise_error, supports_local_path)
+
+    raise FabricCLIError(
+        ErrorMessages.Common.invalid_path(f"{rule.path}/{path_part}"),
+        fab_constant.ERROR_INVALID_PATH,
+    )
+
+
+def _handle_path_in_reflex_cursors(
+    path_part: str,
+    path_parts: deque[str],
+    container: ReflexCursorsContainer,
+    context: deque[FabricElement],
+    raise_error: bool,
+    supports_local_path: bool = False,
+) -> FabricElement:
+    from fabric_cli.commands.monitor.fab_monitor_cursor_store import (
+        validate_consumer_name,
+    )
+
+    consumer = validate_consumer_name(
+        path_part, error_code=fab_constant.ERROR_INVALID_PATH
+    )
+    cursor = ReflexCursor(consumer, container, is_shorthand=False)
+    context.append(cursor)
+    return process_path_part(path_parts, context, raise_error, supports_local_path)
 
 
 def _handle_path_in_onelake(
@@ -676,7 +852,7 @@ def _handle_path_in_vws(
     context: deque[FabricElement],
     raise_error,
 ) -> FabricElement:
-    (item_name, item_type) = VirtualWorkspaceItem.validate_name(path_part)
+    item_name, item_type = VirtualWorkspaceItem.validate_name(path_part)
 
     if cur_ctxt.item_type != item_type:
         raise FabricCLIError(
@@ -737,7 +913,7 @@ def _handle_path_in_vic(
     context: deque[FabricElement],
     raise_error,
 ) -> FabricElement:
-    (item_name, item_type) = VirtualItem.validate_name(path_part)
+    item_name, item_type = VirtualItem.validate_name(path_part)
 
     if cur_ctxt.item_type != item_type:
         raise FabricCLIError(

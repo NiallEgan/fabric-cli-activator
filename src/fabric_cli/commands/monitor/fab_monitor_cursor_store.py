@@ -1,11 +1,12 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT License.
 
-"""Persistent cursor store with atomic replacement and cross-platform OS file locks."""
+"""Persistent per-rule local cursor store with atomic replacement and OS file locks."""
 
 import hashlib
 import json
 import os
+import re
 import sys
 import tempfile
 import time
@@ -28,6 +29,59 @@ if sys.platform == "win32":
     import msvcrt
 else:
     import fcntl
+
+_INVALID_SEGMENT_CHARS_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+
+
+def validate_consumer_name(
+    consumer: str, *, error_code: str = fab_constant.ERROR_INVALID_INPUT
+) -> str:
+    """Validate a monitor consumer name for safe per-rule local filename storage."""
+    if (
+        not consumer
+        or not consumer.strip()
+        or consumer != consumer.strip()
+        or consumer.startswith(".")
+        or consumer.endswith(".")
+        or ".." in consumer
+        or _INVALID_SEGMENT_CHARS_RE.search(consumer) is not None
+    ):
+        raise FabricCLIError(
+            ErrorMessages.Monitor.invalid_consumer(consumer),
+            error_code,
+        )
+    return consumer
+
+
+def _validate_path_segment(value: str, label: str) -> str:
+    """Validate a workspace/artifact/rule ID path segment against traversal."""
+    if (
+        not value
+        or not value.strip()
+        or value != value.strip()
+        or value in (".", "..")
+        or ".." in value
+        or _INVALID_SEGMENT_CHARS_RE.search(value) is not None
+    ):
+        raise FabricCLIError(
+            f"Invalid {label} segment '{value}' for local cursor storage",
+            fab_constant.ERROR_INVALID_INPUT,
+        )
+    return value
+
+
+def format_cursor_output(record: "CursorRecord") -> dict[str, Optional[str]]:
+    """Return snake_case cursor fields required by `fab_ui` (`show_key_value_list=True`)."""
+    return {
+        "workspace_id": record.workspace_id,
+        "artifact_id": record.artifact_id,
+        "rule_id": record.rule_id,
+        "consumer": record.consumer,
+        "cursor": record.cursor,
+        "previous_cursor": record.previous_cursor,
+        "updated_at": record.updated_at,
+        "storage": "local",
+    }
 
 
 @dataclass(frozen=True)
@@ -227,23 +281,79 @@ class ConsumerLock:
 
 
 class CursorStore:
-    """Manages persistent event cursors under `~/.config/fab/events/cursors.json`."""
+    """Manages persistent local cursors under `~/.config/fab/monitor/<ws>/<art>/<rule>/<consumer>.json`."""
 
     STORE_LOCK_TIMEOUT_SEC = 5.0
 
     def __init__(self, base_dir: Optional[str] = None) -> None:
         if base_dir is not None:
-            self._events_dir = base_dir
+            self._monitor_dir = base_dir
         else:
-            self._events_dir = os.path.join(
-                fab_state_config.config_location(), "events"
+            self._monitor_dir = os.path.join(
+                fab_state_config.config_location(), "monitor"
             )
-        self._locks_dir = os.path.join(self._events_dir, "locks")
-        self._cursors_file = os.path.join(self._events_dir, "cursors.json")
+        self._locks_dir = os.path.join(self._monitor_dir, ".locks")
 
     @property
-    def cursors_file(self) -> str:
-        return self._cursors_file
+    def base_dir(self) -> str:
+        return self._monitor_dir
+
+    def rule_dir(self, workspace_id: str, artifact_id: str, rule_id: str) -> str:
+        """Return the per-rule local cursor directory path."""
+        ws_seg = _validate_path_segment(workspace_id.lower(), "workspace_id")
+        art_seg = _validate_path_segment(artifact_id.lower(), "artifact_id")
+        rule_seg = _validate_path_segment(rule_id.lower(), "rule_id")
+        path = os.path.join(self._monitor_dir, ws_seg, art_seg, rule_seg)
+        self._ensure_within_base_dir(path)
+        return path
+
+    def cursor_file_path(self, key: CursorKey) -> str:
+        """Return the local JSON file path for `(workspace_id, artifact_id, rule_id, consumer)`."""
+        norm = key.normalized()
+        consumer = validate_consumer_name(norm.consumer)
+        target = os.path.join(
+            self.rule_dir(norm.workspace_id, norm.artifact_id, norm.rule_id),
+            f"{consumer}.json",
+        )
+        self._ensure_within_base_dir(target)
+        return target
+
+    def _ensure_within_base_dir(self, path: str) -> None:
+        base_real = os.path.realpath(self._monitor_dir)
+        target_real = os.path.realpath(path)
+        if os.path.commonpath([base_real, target_real]) != base_real:
+            raise FabricCLIError(
+                "Local cursor path escapes the configured monitor storage directory",
+                fab_constant.ERROR_INVALID_PATH,
+            )
+
+    def _ensure_rule_dirs(
+        self, workspace_id: str, artifact_id: str, rule_id: str
+    ) -> str:
+        ws_seg = _validate_path_segment(workspace_id.lower(), "workspace_id")
+        art_seg = _validate_path_segment(artifact_id.lower(), "artifact_id")
+        rule_seg = _validate_path_segment(rule_id.lower(), "rule_id")
+        create_restricted_dir(self._monitor_dir)
+        ws_dir = os.path.join(self._monitor_dir, ws_seg)
+        create_restricted_dir(ws_dir)
+        art_dir = os.path.join(ws_dir, art_seg)
+        create_restricted_dir(art_dir)
+        r_dir = os.path.join(art_dir, rule_seg)
+        create_restricted_dir(r_dir)
+        return r_dir
+
+    def _prune_empty_rule_dirs(self, rule_dir_path: str) -> None:
+        """Best-effort cleanup of empty `<rule>/<artifact>/<workspace>` directories."""
+        base_real = os.path.realpath(self._monitor_dir)
+        current = rule_dir_path
+        for _ in range(3):
+            if os.path.realpath(current) == base_real:
+                break
+            try:
+                os.rmdir(current)
+            except OSError:
+                break
+            current = os.path.dirname(current)
 
     def _consumer_digest(self, key: CursorKey) -> str:
         return hashlib.sha256(key.storage_key().encode("utf-8")).hexdigest()[:32]
@@ -252,6 +362,9 @@ class CursorStore:
         return os.path.join(
             self._locks_dir, f"consumer-{self._consumer_digest(key)}.lock"
         )
+
+    def _file_lock_path(self, key: CursorKey) -> str:
+        return os.path.join(self._locks_dir, f"file-{self._consumer_digest(key)}.lock")
 
     def poller_metadata_path(self, key: CursorKey) -> str:
         return os.path.join(
@@ -267,12 +380,22 @@ class CursorStore:
         self, key: CursorKey, *, wait_timeout_sec: float = 0.0
     ) -> ConsumerLock:
         """Create a per-consumer OS file lock to prevent overlapping watchers."""
+        validate_consumer_name(key.consumer)
         lock_path = self._consumer_lock_path(key)
         return ConsumerLock(
             lock_path,
             consumer=key.consumer,
             rule_id=key.rule_id,
             wait_timeout_sec=wait_timeout_sec,
+        )
+
+    def _file_lock(self, key: CursorKey) -> ConsumerLock:
+        """Short-lived per-consumer file lock preventing concurrent write corruption."""
+        return ConsumerLock(
+            self._file_lock_path(key),
+            consumer=key.consumer,
+            rule_id=key.rule_id,
+            wait_timeout_sec=self.STORE_LOCK_TIMEOUT_SEC,
         )
 
     def is_consumer_locked(self, key: CursorKey) -> bool:
@@ -428,91 +551,88 @@ class CursorStore:
                 except OSError:
                     pass
 
-    def _store_lock(self) -> ConsumerLock:
-        lock_path = os.path.join(self._locks_dir, "store.lock")
-        return ConsumerLock(
-            lock_path,
-            consumer="store",
-            rule_id="cursors.json",
-            wait_timeout_sec=self.STORE_LOCK_TIMEOUT_SEC,
-        )
-
-    def _read_all_unlocked(self) -> dict[str, dict[str, Any]]:
-        if not os.path.exists(self._cursors_file):
-            return {}
+    def _read_cursor_file_unlocked(self, cursor_path: str) -> Optional[CursorRecord]:
+        if not os.path.exists(cursor_path):
+            return None
         try:
-            with open(self._cursors_file, "r", encoding="utf-8") as f:
+            with open(cursor_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
         except (OSError, json.JSONDecodeError):
-            return {}
-        if not isinstance(data, dict):
-            return {}
-        return {str(k): v for k, v in data.items() if isinstance(v, dict)}
-
-    def _write_all_atomic_unlocked(self, data: dict[str, dict[str, Any]]) -> None:
-        create_restricted_dir(self._events_dir)
-        tmp_path: Optional[str] = None
+            return None
+        if not isinstance(data, dict) or "cursor" not in data:
+            return None
         try:
-            with tempfile.NamedTemporaryFile(
-                mode="w",
-                encoding="utf-8",
-                dir=self._events_dir,
-                prefix="cursors.",
-                suffix=".tmp",
-                delete=False,
-            ) as tmp_file:
-                tmp_path = tmp_file.name
-                chmod_if_posix(tmp_path, OWNER_ONLY_FILE_MODE)
-                json.dump(data, tmp_file, indent=2, sort_keys=True)
-                tmp_file.write("\n")
-                tmp_file.flush()
-                os.fsync(tmp_file.fileno())
-            os.replace(tmp_path, self._cursors_file)
-            chmod_if_posix(self._cursors_file, OWNER_ONLY_FILE_MODE)
-            tmp_path = None
-        finally:
-            if tmp_path is not None and os.path.exists(tmp_path):
-                try:
-                    os.remove(tmp_path)
-                except OSError:
-                    pass
+            return CursorRecord.from_dict(data)
+        except (KeyError, TypeError, ValueError):
+            return None
+
+    def _write_cursor_record_unlocked(self, record: CursorRecord) -> None:
+        rule_dir = self._ensure_rule_dirs(
+            record.workspace_id, record.artifact_id, record.rule_id
+        )
+        consumer = validate_consumer_name(record.consumer)
+        target_path = os.path.join(rule_dir, f"{consumer}.json")
+        self._ensure_within_base_dir(target_path)
+        self._write_json_atomic(
+            rule_dir,
+            target_path,
+            record.to_dict(),
+            prefix=f".{consumer}.",
+        )
 
     def get_cursor(self, key: CursorKey) -> Optional[CursorRecord]:
         """Return the stored CursorRecord for `key`, or None if absent."""
-        with self._store_lock():
-            all_records = self._read_all_unlocked()
-            raw = all_records.get(key.storage_key())
-            if raw is None or "cursor" not in raw:
-                return None
-            return CursorRecord.from_dict(raw)
+        norm = key.normalized()
+        cursor_path = self.cursor_file_path(norm)
+        if not os.path.exists(cursor_path):
+            return None
+        with self._file_lock(norm):
+            return self._read_cursor_file_unlocked(cursor_path)
 
-    def save_cursor(
+    def list_cursors(
+        self, workspace_id: str, artifact_id: str, rule_id: str
+    ) -> list[CursorRecord]:
+        """List all saved local consumer cursor records for a specific rule."""
+        target_dir = self.rule_dir(workspace_id, artifact_id, rule_id)
+        if not os.path.isdir(target_dir):
+            return []
+        records: list[CursorRecord] = []
+        try:
+            entries = os.listdir(target_dir)
+        except OSError:
+            return []
+        for entry in entries:
+            if entry.startswith(".") or not entry.endswith(".json"):
+                continue
+            full_path = os.path.join(target_dir, entry)
+            if not os.path.isfile(full_path):
+                continue
+            record = self._read_cursor_file_unlocked(full_path)
+            if record is not None:
+                records.append(record)
+        records.sort(key=lambda r: r.consumer.lower())
+        return records
+
+    def _save_cursor_unlocked(
         self,
-        key: CursorKey,
+        norm: CursorKey,
         new_cursor: str,
         *,
         record_previous: bool = True,
     ) -> CursorRecord:
-        """Atomically persist `new_cursor` for `key`.
-
-        When `record_previous` is True (e.g., after emitting a non-empty event batch)
-        and an existing cursor differs from `new_cursor`, the prior cursor is preserved
-        in `previousCursor` to support `fab monitor cursor rewind`.
-        """
-        norm = key.normalized()
-        storage_key = norm.storage_key()
-        with self._store_lock():
-            all_records = self._read_all_unlocked()
-            existing = all_records.get(storage_key)
-
+        cursor_path = self.cursor_file_path(norm)
+        with self._file_lock(norm):
+            existing = self._read_cursor_file_unlocked(cursor_path)
             previous_cursor: Optional[str] = None
             if existing is not None:
-                old_cursor = existing.get("cursor")
-                old_prev = existing.get("previousCursor")
-                if record_previous and old_cursor and old_cursor != new_cursor:
-                    previous_cursor = str(old_cursor)
-                elif old_prev is not None:
-                    previous_cursor = str(old_prev)
+                if (
+                    record_previous
+                    and existing.cursor
+                    and existing.cursor != new_cursor
+                ):
+                    previous_cursor = existing.cursor
+                elif existing.previous_cursor is not None:
+                    previous_cursor = existing.previous_cursor
 
             record = CursorRecord(
                 workspace_id=norm.workspace_id,
@@ -523,27 +643,76 @@ class CursorStore:
                 previous_cursor=previous_cursor,
                 updated_at=_utc_now_iso(),
             )
-            all_records[storage_key] = record.to_dict()
-            self._write_all_atomic_unlocked(all_records)
+            self._write_cursor_record_unlocked(record)
             return record
+
+    def save_cursor(
+        self,
+        key: CursorKey,
+        new_cursor: str,
+        *,
+        record_previous: bool = True,
+    ) -> CursorRecord:
+        """Atomically persist `new_cursor` for `key`.
+
+        Callers running a subscription loop already hold `consumer_lock(key)`.
+        When `record_previous` is True (e.g., after emitting a non-empty event batch)
+        and an existing cursor differs from `new_cursor`, the prior cursor is preserved
+        in `previousCursor` to support rewinding via `fab set .../.cursor -q cursor -i previous`.
+        """
+        norm = key.normalized()
+        validate_consumer_name(norm.consumer)
+        return self._save_cursor_unlocked(
+            norm, new_cursor, record_previous=record_previous
+        )
+
+    def set_cursor(self, key: CursorKey, new_cursor: str) -> CursorRecord:
+        """Atomically update `cursor` for `key` while holding the per-consumer lock."""
+        norm = key.normalized()
+        validate_consumer_name(norm.consumer)
+        with self.consumer_lock(norm):
+            return self._save_cursor_unlocked(norm, new_cursor, record_previous=True)
+
+    def restore_cursor(
+        self,
+        key: CursorKey,
+        cursor: str,
+        *,
+        previous_cursor: Optional[str] = None,
+    ) -> CursorRecord:
+        """Atomically write a restored cursor record under the per-consumer lock."""
+        norm = key.normalized()
+        validate_consumer_name(norm.consumer)
+        with self.consumer_lock(norm):
+            with self._file_lock(norm):
+                record = CursorRecord(
+                    workspace_id=norm.workspace_id,
+                    artifact_id=norm.artifact_id,
+                    rule_id=norm.rule_id,
+                    consumer=norm.consumer,
+                    cursor=cursor,
+                    previous_cursor=previous_cursor,
+                    updated_at=_utc_now_iso(),
+                )
+                self._write_cursor_record_unlocked(record)
+                return record
 
     def rewind_cursor(self, key: CursorKey, display_path: str) -> CursorRecord:
         """Atomically rewind `cursor` back to `previousCursor`."""
         norm = key.normalized()
-        storage_key = norm.storage_key()
+        validate_consumer_name(norm.consumer)
+        cursor_path = self.cursor_file_path(norm)
         with self.consumer_lock(norm):
-            with self._store_lock():
-                all_records = self._read_all_unlocked()
-                existing = all_records.get(storage_key)
-                if existing is None or not existing.get("cursor"):
+            with self._file_lock(norm):
+                existing = self._read_cursor_file_unlocked(cursor_path)
+                if existing is None or not existing.cursor:
                     raise FabricCLIError(
                         ErrorMessages.Monitor.cursor_not_found(
                             display_path, norm.consumer
                         ),
                         fab_constant.ERROR_NOT_FOUND,
                     )
-                prev = existing.get("previousCursor")
-                if not prev:
+                if not existing.previous_cursor:
                     raise FabricCLIError(
                         ErrorMessages.Monitor.cursor_no_previous(
                             display_path, norm.consumer
@@ -555,13 +724,24 @@ class CursorStore:
                     artifact_id=norm.artifact_id,
                     rule_id=norm.rule_id,
                     consumer=norm.consumer,
-                    cursor=str(prev),
+                    cursor=existing.previous_cursor,
                     previous_cursor=None,
                     updated_at=_utc_now_iso(),
                 )
-                all_records[storage_key] = record.to_dict()
-                self._write_all_atomic_unlocked(all_records)
+                self._write_cursor_record_unlocked(record)
                 return record
+
+    def _delete_cursor_file_unlocked(self, norm: CursorKey) -> bool:
+        cursor_path = self.cursor_file_path(norm)
+        with self._file_lock(norm):
+            if not os.path.exists(cursor_path):
+                return False
+            try:
+                os.remove(cursor_path)
+            except FileNotFoundError:
+                return False
+            self._prune_empty_rule_dirs(os.path.dirname(cursor_path))
+            return True
 
     def reset_cursor(self, key: CursorKey, *, wait_timeout_sec: float = 0.0) -> bool:
         """Atomically remove the stored cursor entry for `key`.
@@ -570,15 +750,9 @@ class CursorStore:
             True if a cursor existed and was removed, False if none existed.
         """
         norm = key.normalized()
-        storage_key = norm.storage_key()
+        validate_consumer_name(norm.consumer)
         with self.consumer_lock(norm, wait_timeout_sec=wait_timeout_sec):
-            with self._store_lock():
-                all_records = self._read_all_unlocked()
-                if storage_key not in all_records:
-                    return False
-                del all_records[storage_key]
-                self._write_all_atomic_unlocked(all_records)
-                return True
+            return self._delete_cursor_file_unlocked(norm)
 
     def delete_cursor_and_cleanup(
         self, key: CursorKey, *, wait_timeout_sec: float = 0.0
@@ -589,13 +763,7 @@ class CursorStore:
             True if a cursor existed and was removed, False if none existed.
         """
         norm = key.normalized()
-        storage_key = norm.storage_key()
+        validate_consumer_name(norm.consumer)
         with self.consumer_lock(norm, wait_timeout_sec=wait_timeout_sec):
             self.clear_poller_state(norm)
-            with self._store_lock():
-                all_records = self._read_all_unlocked()
-                if storage_key not in all_records:
-                    return False
-                del all_records[storage_key]
-                self._write_all_atomic_unlocked(all_records)
-                return True
+            return self._delete_cursor_file_unlocked(norm)

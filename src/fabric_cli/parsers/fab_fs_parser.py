@@ -30,6 +30,11 @@ def register_ls_parser(subparsers: _SubParsersAction) -> None:
         fab_examples=ls_examples,
         fab_aliases=ls_aliases,
         fab_learnmore=["_"],
+        fab_notes=[
+            "For Activator (.Reflex) items, `ls <ws>.Workspace/<item>.Reflex` lists monitorable rules, "
+            "`ls -a <ws>.Workspace/<item>.Reflex/<rule>` reveals the hidden local `.cursors` directory, and "
+            "`ls .../<rule>/.cursors` lists saved local consumer cursors (local to this machine and consumer; never written remotely to Fabric).",
+        ],
     )
     ls_parser.add_argument(
         "path", nargs="*", type=str, default=None, help="Directory path"
@@ -139,6 +144,10 @@ def register_rm_parser(subparsers: _SubParsersAction) -> None:
         fab_examples=rm_examples,
         fab_aliases=rm_aliases,
         fab_learnmore=["_"],
+        fab_notes=[
+            "For Activator (.Reflex) local cursors (`.../<rule>/.cursor` or `.../<rule>/.cursors/<consumer>`), "
+            "`rm ... -f` idempotently deletes only the local cursor file on this machine (never modifies Fabric).",
+        ],
     )
     rm_parser.add_argument("path", nargs="+", type=str, help="Directory path")
     rm_parser.add_argument(
@@ -214,7 +223,11 @@ def register_cp_parser(subparsers: _SubParsersAction) -> None:
         fab_examples=cp_examples,
         fab_aliases=cp_aliases,
         fab_learnmore=["_"],
-        fab_notes=["Quote complete source and destination paths containing spaces."],
+        fab_notes=[
+            "Quote complete source and destination paths containing spaces.",
+            "For Activator (.Reflex) local cursors (`.../<rule>/.cursor` or `.../<rule>/.cursors/<consumer>`), "
+            "`cp` copies cursor JSON to/from a local filesystem path (local to this machine and consumer; never written remotely to Fabric).",
+        ],
     )
 
     cp_parser.add_argument("from_path", nargs="+", type=str, help="Source path")
@@ -259,6 +272,10 @@ def register_exists_parser(subparsers: _SubParsersAction) -> None:
         help=fab_constant.COMMAND_FS_EXISTS_DESCRIPTION,
         fab_examples=exists_examples,
         fab_learnmore=["_"],
+        fab_notes=[
+            "For Activator (.Reflex) local cursors (`.../<rule>/.cursor` or `.../<rule>/.cursors/<consumer>`), "
+            "`exists` checks whether a saved local cursor exists on this machine for that rule and consumer.",
+        ],
     )
     exists_parser.add_argument("path", nargs="+", type=str, help="Directory path")
 
@@ -412,6 +429,10 @@ def register_get_parser(subparsers: _SubParsersAction) -> None:
         help=fab_constant.COMMAND_FS_GET_DESCRIPTION,
         fab_examples=get_examples,
         fab_learnmore=get_learnmore,
+        fab_notes=[
+            "For Activator (.Reflex) local cursors (`.../<rule>/.cursor` or `.../<rule>/.cursors/<consumer>`), "
+            "`get` reads the local cursor record on this machine (never stored remotely in Fabric).",
+        ],
     )
     get_parser.add_argument("path", nargs="+", type=str, help="Directory path")
     get_parser.add_argument(
@@ -561,6 +582,10 @@ def register_set_parser(subparsers: _SubParsersAction) -> None:
         help=fab_constant.COMMAND_FS_SET_DESCRIPTION,
         fab_examples=set_examples,
         fab_learnmore=["_"],
+        fab_notes=[
+            "For Activator (.Reflex) local cursors (`.../<rule>/.cursor` or `.../<rule>/.cursors/<consumer>`), "
+            "`set ... -q cursor -i <value>` updates the local cursor on this machine (use `-i previous` to rewind; never written remotely to Fabric).",
+        ],
     )
     set_parser.add_argument("path", nargs="+", type=str, help="Directory path")
     set_parser.add_argument(

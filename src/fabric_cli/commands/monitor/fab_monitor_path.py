@@ -7,7 +7,13 @@ import re
 from dataclasses import dataclass
 from typing import Callable, Optional
 
-from fabric_cli.client.fab_api_event import EventTransportClient
+from fabric_cli.client.fab_api_event import (
+    EventAuthError,
+    EventClientError,
+    EventTransportClient,
+    McpEventClient,
+    RuleInfo,
+)
 from fabric_cli.core import fab_constant
 from fabric_cli.core import fab_handle_context as handle_context
 from fabric_cli.core.fab_commands import Command
@@ -252,6 +258,58 @@ def resolve_monitor_target(
     )
 
 
+def list_reflex_rules(
+    workspace_id: str,
+    artifact_id: str,
+    *,
+    client: Optional[EventTransportClient] = None,
+) -> list[RuleInfo]:
+    """List monitorable rules for a `.Reflex` item via the Activator event client."""
+    owned_client: Optional[EventTransportClient] = None
+    active_client = client
+    if active_client is None:
+        owned_client = McpEventClient()
+        active_client = owned_client
+
+    try:
+        return active_client.list_rules(workspace_id, artifact_id)
+    except EventAuthError as exc:
+        raise FabricCLIError(exc.message, fab_constant.ERROR_UNAUTHORIZED) from exc
+    except EventClientError as exc:
+        raise FabricCLIError(exc.message, exc.error_code) from exc
+    finally:
+        if owned_client is not None:
+            owned_client.close()
+
+
+def resolve_reflex_rule_info(
+    workspace_id: str,
+    artifact_id: str,
+    rule_ref: str,
+    item_path: str,
+    *,
+    client: Optional[EventTransportClient] = None,
+) -> RuleInfo:
+    """Resolve a rule display name or ID against `list_reflex_rules`."""
+    rules = list_reflex_rules(workspace_id, artifact_id, client=client)
+    exact = [r for r in rules if r.name == rule_ref or r.rule_id == rule_ref]
+    matches = exact or [r for r in rules if r.name.lower() == rule_ref.lower()]
+
+    if not matches:
+        raise FabricCLIError(
+            ErrorMessages.Monitor.rule_not_found(rule_ref, item_path),
+            fab_constant.ERROR_NOT_FOUND,
+        )
+    if len(matches) > 1:
+        raise FabricCLIError(
+            ErrorMessages.Monitor.rule_name_ambiguous(
+                rule_ref, [m.rule_id for m in matches]
+            ),
+            fab_constant.ERROR_INVALID_INPUT,
+        )
+    return matches[0]
+
+
 def _resolve_rule_name(
     *,
     client: EventTransportClient,
@@ -261,21 +319,10 @@ def _resolve_rule_name(
     item_path: str,
 ) -> str:
     """Resolve a non-GUID rule display name to its GUID via `list_rules`."""
-    rules = client.list_rules(workspace_id, artifact_id)
-
-    exact = [r for r in rules if r.name == rule_name or r.rule_id == rule_name]
-    matches = exact or [r for r in rules if r.name.lower() == rule_name.lower()]
-
-    if not matches:
-        raise FabricCLIError(
-            ErrorMessages.Monitor.rule_not_found(rule_name, item_path),
-            fab_constant.ERROR_NOT_FOUND,
-        )
-    if len(matches) > 1:
-        raise FabricCLIError(
-            ErrorMessages.Monitor.rule_name_ambiguous(
-                rule_name, [m.rule_id for m in matches]
-            ),
-            fab_constant.ERROR_INVALID_INPUT,
-        )
-    return matches[0].rule_id
+    return resolve_reflex_rule_info(
+        workspace_id=workspace_id,
+        artifact_id=artifact_id,
+        rule_ref=rule_name,
+        item_path=item_path,
+        client=client,
+    ).rule_id

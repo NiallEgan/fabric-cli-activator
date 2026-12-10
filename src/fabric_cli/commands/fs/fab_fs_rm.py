@@ -7,7 +7,9 @@ from fabric_cli.commands.fs import fab_fs_cd as fs_cd
 from fabric_cli.commands.fs.rm import fab_fs_rm_capacity as rm_capacity
 from fabric_cli.commands.fs.rm import fab_fs_rm_connection as rm_connection
 from fabric_cli.commands.fs.rm import fab_fs_rm_domain as rm_domain
-from fabric_cli.commands.fs.rm import fab_fs_rm_externaldatashare as rm_externaldatashare
+from fabric_cli.commands.fs.rm import (
+    fab_fs_rm_externaldatashare as rm_externaldatashare,
+)
 from fabric_cli.commands.fs.rm import fab_fs_rm_folder as rm_folder
 from fabric_cli.commands.fs.rm import fab_fs_rm_gateway as rm_gateway
 from fabric_cli.commands.fs.rm import fab_fs_rm_item as rm_item
@@ -16,6 +18,7 @@ from fabric_cli.commands.fs.rm import (
     fab_fs_rm_managedprivateendpoint as rm_managedprivateendpoint,
 )
 from fabric_cli.commands.fs.rm import fab_fs_rm_onelake as rm_onelake
+from fabric_cli.commands.fs.rm import fab_fs_rm_reflex_cursor as rm_reflex_cursor
 from fabric_cli.commands.fs.rm import fab_fs_rm_sparkpool as rm_sparkpool
 from fabric_cli.commands.fs.rm import fab_fs_rm_workspace as rm_workspace
 from fabric_cli.core.fab_context import Context
@@ -25,6 +28,7 @@ from fabric_cli.core.hiearchy.fab_hiearchy import (
     FabricElement,
     Item,
     OneLakeItem,
+    ReflexCursor,
     Tenant,
     VirtualItem,
     VirtualWorkspaceItem,
@@ -47,6 +51,8 @@ def exec_command(args: Namespace, context: FabricElement) -> None:
         _rm_virtual_ws_item(context, args, force_delete)
     elif isinstance(context, OneLakeItem):
         rm_onelake.shortcut_file_or_folder(context, args, force_delete)
+    elif isinstance(context, ReflexCursor):
+        rm_reflex_cursor.exec(context, args, force_delete)
     elif isinstance(context, Folder):
         rm_folder.exec(context, args, force_delete)
 

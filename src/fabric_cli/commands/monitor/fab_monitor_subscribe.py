@@ -26,6 +26,7 @@ from fabric_cli.commands.monitor.fab_monitor_cursor_store import (
     CursorKey,
     CursorStore,
     PollerMetadata,
+    validate_consumer_name,
 )
 from fabric_cli.commands.monitor.fab_monitor_path import (
     ResolvedMonitorTarget,
@@ -248,11 +249,10 @@ def run_subscribe(
     no_cursor: bool = bool(getattr(args, "no_cursor", False))
     raw_output: bool = bool(getattr(args, "raw", False))
 
-    if not consumer or not consumer.strip():
-        _write_stderr(
-            f"[{fab_constant.ERROR_INVALID_INPUT}] {ErrorMessages.Monitor.invalid_consumer(consumer)}",
-            err,
-        )
+    try:
+        validate_consumer_name(consumer)
+    except FabricCLIError as exc:
+        _write_stderr(str(exc), err)
         return fab_constant.EXIT_CODE_CANCELLED_OR_MISUSE_BUILTINS
 
     if start_from is not None:
@@ -356,9 +356,14 @@ def run_subscribe(
                 if current_cursor is None:
                     pending_start_from = start_from
                 elif start_from is not None:
+                    cursor_path = (
+                        f"{target.display_path}/.cursor"
+                        if consumer == "default"
+                        else f"{target.display_path}/.cursors/{consumer}"
+                    )
                     _write_stderr(
                         f"Warning: ignoring --start-from because a saved cursor already exists "
-                        f"for consumer '{consumer}'. Run 'fab monitor cursor reset {target.display_path}' to start fresh.",
+                        f"for consumer '{consumer}'. Run 'fab rm {cursor_path} -f' to start fresh.",
                         err,
                     )
 

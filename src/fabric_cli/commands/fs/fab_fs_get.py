@@ -16,6 +16,7 @@ from fabric_cli.commands.fs.get import (
     fab_fs_get_managedprivateendpoint as get_managedprivateendpoint,
 )
 from fabric_cli.commands.fs.get import fab_fs_get_onelake as get_onelake
+from fabric_cli.commands.fs.get import fab_fs_get_reflex_cursor as get_reflex_cursor
 from fabric_cli.commands.fs.get import fab_fs_get_sparkpool as get_sparkpool
 from fabric_cli.commands.fs.get import fab_fs_get_workspace as get_workspace
 from fabric_cli.core import fab_constant
@@ -31,6 +32,7 @@ from fabric_cli.core.hiearchy.fab_hiearchy import (
     FabricElement,
     Item,
     OneLakeItem,
+    ReflexCursor,
     VirtualItem,
     VirtualWorkspaceItem,
     Workspace,
@@ -57,6 +59,8 @@ def exec_command(args: Namespace, context: FabricElement) -> None:
             get_onelake.onelake_shortcut(context, args)
         else:
             get_onelake.onelake_resource(context, args)
+    elif isinstance(context, ReflexCursor):
+        get_reflex_cursor.exec(context, args)
     elif isinstance(context, Folder):
         get_folder.exec(context, args)
 

@@ -11,6 +11,7 @@ from fabric_cli.commands.fs.set import fab_fs_set_folder as set_folder
 from fabric_cli.commands.fs.set import fab_fs_set_gateway as set_gateway
 from fabric_cli.commands.fs.set import fab_fs_set_item as set_item
 from fabric_cli.commands.fs.set import fab_fs_set_onelake as set_onelake
+from fabric_cli.commands.fs.set import fab_fs_set_reflex_cursor as set_reflex_cursor
 from fabric_cli.commands.fs.set import fab_fs_set_sparkpool as set_sparkpool
 from fabric_cli.commands.fs.set import fab_fs_set_workspace as set_workspace
 from fabric_cli.core import fab_constant
@@ -26,6 +27,7 @@ from fabric_cli.core.hiearchy.fab_hiearchy import (
     FabricElement,
     Item,
     OneLakeItem,
+    ReflexCursor,
     VirtualItem,
     VirtualWorkspaceItem,
     Workspace,
@@ -58,6 +60,8 @@ def exec_command(args: Namespace, context: FabricElement) -> None:
                 "This operation is not supported for the current OneLake item type. Only shortcuts can be modified in OneLake",
                 fab_constant.ERROR_NOT_SUPPORTED,
             )
+    elif isinstance(context, ReflexCursor):
+        set_reflex_cursor.exec(context, args)
     elif isinstance(context, Folder):
         set_folder.exec(context, args)
 

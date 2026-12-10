@@ -848,12 +848,28 @@ fab monitor unsubscribe "Workspace.Workspace/MyAlerts.Reflex/<rule-name-or-id>" 
 
 `--poll` is the default delivery mode; `--push` is reserved for future webhook-based push unsubscribe and exits with code `2` (`[NotSupported]`).
 
-### monitor cursor - Manage Persisted Cursors
+### Local Monitor Cursors (Filesystem Paths)
+
+Monitor cursors are stored **locally on this machine per rule and consumer** under `~/.config/fab/monitor/<workspaceId>/<artifactId>/<ruleId>/<consumer>.json` (never written remotely into Fabric) and managed through standard `fab` filesystem commands:
 
 ```bash
-fab monitor cursor show "Workspace.Workspace/MyAlerts.Reflex/<rule-name-or-id>" [--consumer <name>] [--json]
-fab monitor cursor rewind "Workspace.Workspace/MyAlerts.Reflex/<rule-name-or-id>" [--consumer <name>]
-fab monitor cursor reset "Workspace.Workspace/MyAlerts.Reflex/<rule-name-or-id>" [--consumer <name>]
+# List rules in an Activator item and navigate into a rule
+fab ls "Workspace.Workspace/MyAlerts.Reflex"
+fab cd "Workspace.Workspace/MyAlerts.Reflex/<rule-name-or-id>"
+
+# Reveal hidden local .cursors directory and list saved local consumers
+fab ls -a "Workspace.Workspace/MyAlerts.Reflex/<rule-name-or-id>"
+fab ls "Workspace.Workspace/MyAlerts.Reflex/<rule-name-or-id>/.cursors"
+
+# Inspect, check, update, rewind, delete, or back up/restore a local cursor
+# (.cursor is shorthand for .cursors/default)
+fab get "Workspace.Workspace/MyAlerts.Reflex/<rule-name-or-id>/.cursor" [--json] [-q cursor]
+fab exists "Workspace.Workspace/MyAlerts.Reflex/<rule-name-or-id>/.cursors/triage"
+fab set "Workspace.Workspace/MyAlerts.Reflex/<rule-name-or-id>/.cursor" -q cursor -i previous
+fab set "Workspace.Workspace/MyAlerts.Reflex/<rule-name-or-id>/.cursor" -q cursor -i "<cursor-value>"
+fab rm "Workspace.Workspace/MyAlerts.Reflex/<rule-name-or-id>/.cursor" -f
+fab cp "Workspace.Workspace/MyAlerts.Reflex/<rule-name-or-id>/.cursor" ./cursor.json
+fab cp ./cursor.json "Workspace.Workspace/MyAlerts.Reflex/<rule-name-or-id>/.cursor"
 ```
 
 ## Advanced Patterns

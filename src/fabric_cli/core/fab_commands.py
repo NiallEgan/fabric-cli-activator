@@ -54,9 +54,6 @@ class Command(Enum):
     MONITOR_SUBSCRIBE = "monitor subscribe"
     MONITOR_UNSUBSCRIBE = "monitor unsubscribe"
     MONITOR_LIST = "monitor list"
-    MONITOR_CURSOR_SHOW = "monitor cursor show"
-    MONITOR_CURSOR_REWIND = "monitor cursor rewind"
-    MONITOR_CURSOR_RESET = "monitor cursor reset"
 
     # JOB commands
     JOB_START = "job start"
@@ -117,13 +114,6 @@ class Command(Enum):
             return cli_command_string + " " + (args.jobs_command or "")
         elif command_group == "monitor":
             monitor_sub = getattr(args, "monitor_command", None) or ""
-            if monitor_sub == "cursor":
-                cursor_sub = getattr(args, "cursor_command", None) or ""
-                return (
-                    f"{cli_command_string} cursor {cursor_sub}"
-                    if cursor_sub
-                    else f"{cli_command_string} cursor"
-                )
             return f"{cli_command_string} {monitor_sub}".strip()
         elif command_group == "api" or command_group == "desc":
             return cli_command_string

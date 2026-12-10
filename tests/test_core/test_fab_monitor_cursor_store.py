@@ -21,7 +21,7 @@ RULE_ID = "33333333-3333-3333-3333-333333333333"
 
 
 def test_cursor_store_save_get_and_atomic_write_success(tmp_path: Path) -> None:
-    store = CursorStore(base_dir=str(tmp_path / "events"))
+    store = CursorStore(base_dir=str(tmp_path / "monitor"))
     key = CursorKey(WS_ID.upper(), ACT_ID.upper(), RULE_ID.upper(), "default")
 
     assert store.get_cursor(key) is None
@@ -37,13 +37,65 @@ def test_cursor_store_save_get_and_atomic_write_success(tmp_path: Path) -> None:
     assert loaded.cursor == "cursor-baseline"
     assert loaded.previous_cursor is None
 
-    assert list((tmp_path / "events").glob("cursors.*.tmp")) == []
+    expected_file = tmp_path / "monitor" / WS_ID / ACT_ID / RULE_ID / "default.json"
+    assert Path(store.cursor_file_path(lower_key)) == expected_file
+    assert expected_file.is_file()
+    assert list(expected_file.parent.glob("*.tmp")) == []
 
-    raw = json.loads(Path(store.cursors_file).read_text(encoding="utf-8"))
-    entry = raw[lower_key.storage_key()]
+    entry = json.loads(expected_file.read_text(encoding="utf-8"))
+    assert entry["workspaceId"] == WS_ID
+    assert entry["artifactId"] == ACT_ID
+    assert entry["ruleId"] == RULE_ID
+    assert entry["consumer"] == "default"
     assert entry["cursor"] == "cursor-baseline"
     assert entry["previousCursor"] is None
     assert "updatedAt" in entry
+
+
+def test_cursor_store_per_rule_layout_list_set_restore_and_prune(
+    tmp_path: Path,
+) -> None:
+    store = CursorStore(base_dir=str(tmp_path / "monitor"))
+    key_default = CursorKey(WS_ID, ACT_ID, RULE_ID, "default")
+    key_triage = CursorKey(WS_ID, ACT_ID, RULE_ID, "triage-agent")
+
+    assert store.list_cursors(WS_ID, ACT_ID, RULE_ID) == []
+
+    store.set_cursor(key_triage, "t1")
+    store.set_cursor(key_default, "d1")
+    store.set_cursor(key_default, "d2")
+
+    listed = store.list_cursors(WS_ID, ACT_ID, RULE_ID)
+    assert [r.consumer for r in listed] == ["default", "triage-agent"]
+    assert listed[0].cursor == "d2"
+    assert listed[0].previous_cursor == "d1"
+
+    restored = store.restore_cursor(key_triage, "t-restored", previous_cursor="t-prev")
+    assert restored.cursor == "t-restored"
+    assert restored.previous_cursor == "t-prev"
+
+    # Deleting both cursors prunes the empty rule/artifact/workspace directories
+    assert store.reset_cursor(key_default) is True
+    assert Path(store.rule_dir(WS_ID, ACT_ID, RULE_ID)).is_dir()
+    assert store.reset_cursor(key_triage) is True
+    assert not Path(store.rule_dir(WS_ID, ACT_ID, RULE_ID)).exists()
+    assert not (tmp_path / "monitor" / WS_ID).exists()
+    assert (tmp_path / "monitor").is_dir()
+
+
+@pytest.mark.parametrize(
+    "bad_consumer",
+    ["", "   ", ".hidden", "..", "../escape", "a/b", "a\\b", "bad:name", "end."],
+)
+def test_cursor_store_rejects_invalid_consumer_names(
+    tmp_path: Path, bad_consumer: str
+) -> None:
+    store = CursorStore(base_dir=str(tmp_path / "monitor"))
+    key = CursorKey(WS_ID, ACT_ID, RULE_ID, bad_consumer)
+
+    with pytest.raises(FabricCLIError) as exc:
+        store.save_cursor(key, "c1")
+    assert exc.value.status_code == fab_constant.ERROR_INVALID_INPUT
 
 
 def test_cursor_store_previous_cursor_and_rewind_success(tmp_path: Path) -> None:
