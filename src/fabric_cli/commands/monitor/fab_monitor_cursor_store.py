@@ -9,6 +9,7 @@ import os
 import sys
 import tempfile
 import time
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Optional
@@ -20,6 +21,7 @@ from fabric_cli.utils.fab_secure_io import (
     OWNER_ONLY_FILE_MODE,
     chmod_if_posix,
     create_restricted_dir,
+    write_restricted_file,
 )
 
 if sys.platform == "win32":
@@ -87,6 +89,42 @@ class CursorRecord:
                 else None
             ),
             updated_at=str(data.get("updatedAt", "")),
+        )
+
+
+@dataclass(frozen=True)
+class PollerMetadata:
+    """Process metadata for an active local `fab monitor subscribe` poller."""
+
+    pid: int
+    token: str
+    workspace_id: str
+    artifact_id: str
+    rule_id: str
+    consumer: str
+    started_at: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "pid": self.pid,
+            "token": self.token,
+            "workspaceId": self.workspace_id,
+            "artifactId": self.artifact_id,
+            "ruleId": self.rule_id,
+            "consumer": self.consumer,
+            "startedAt": self.started_at,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "PollerMetadata":
+        return cls(
+            pid=int(data["pid"]),
+            token=str(data["token"]),
+            workspace_id=str(data["workspaceId"]),
+            artifact_id=str(data["artifactId"]),
+            rule_id=str(data["ruleId"]),
+            consumer=str(data["consumer"]),
+            started_at=str(data.get("startedAt", "")),
         )
 
 
@@ -207,16 +245,188 @@ class CursorStore:
     def cursors_file(self) -> str:
         return self._cursors_file
 
-    def consumer_lock(self, key: CursorKey) -> ConsumerLock:
-        """Create a non-blocking per-consumer lock to prevent overlapping watchers."""
-        digest = hashlib.sha256(key.storage_key().encode("utf-8")).hexdigest()[:32]
-        lock_path = os.path.join(self._locks_dir, f"consumer-{digest}.lock")
+    def _consumer_digest(self, key: CursorKey) -> str:
+        return hashlib.sha256(key.storage_key().encode("utf-8")).hexdigest()[:32]
+
+    def _consumer_lock_path(self, key: CursorKey) -> str:
+        return os.path.join(
+            self._locks_dir, f"consumer-{self._consumer_digest(key)}.lock"
+        )
+
+    def poller_metadata_path(self, key: CursorKey) -> str:
+        return os.path.join(
+            self._locks_dir, f"consumer-{self._consumer_digest(key)}.poller.json"
+        )
+
+    def stop_sentinel_path(self, key: CursorKey) -> str:
+        return os.path.join(
+            self._locks_dir, f"consumer-{self._consumer_digest(key)}.stop"
+        )
+
+    def consumer_lock(
+        self, key: CursorKey, *, wait_timeout_sec: float = 0.0
+    ) -> ConsumerLock:
+        """Create a per-consumer OS file lock to prevent overlapping watchers."""
+        lock_path = self._consumer_lock_path(key)
         return ConsumerLock(
             lock_path,
             consumer=key.consumer,
             rule_id=key.rule_id,
-            wait_timeout_sec=0.0,
+            wait_timeout_sec=wait_timeout_sec,
         )
+
+    def is_consumer_locked(self, key: CursorKey) -> bool:
+        """Return True when another watcher currently holds the OS lock for `key`."""
+        lock_path = self._consumer_lock_path(key)
+        if not os.path.exists(lock_path):
+            return False
+        lock = self.consumer_lock(key, wait_timeout_sec=0.0)
+        try:
+            lock.acquire()
+        except FabricCLIError as exc:
+            if exc.status_code == fab_constant.ERROR_CURSOR_LOCKED:
+                return True
+            raise
+        else:
+            lock.release()
+            return False
+
+    def register_poller(
+        self,
+        key: CursorKey,
+        *,
+        pid: Optional[int] = None,
+        token: Optional[str] = None,
+    ) -> PollerMetadata:
+        """Record active local poller metadata and clear any stale stop sentinel.
+
+        Callers should hold `consumer_lock(key)` when invoking this method.
+        """
+        norm = key.normalized()
+        create_restricted_dir(self._locks_dir)
+        self._remove_file_silent(self.stop_sentinel_path(norm))
+
+        meta = PollerMetadata(
+            pid=pid if pid is not None else os.getpid(),
+            token=token if token is not None else uuid.uuid4().hex,
+            workspace_id=norm.workspace_id,
+            artifact_id=norm.artifact_id,
+            rule_id=norm.rule_id,
+            consumer=norm.consumer,
+            started_at=_utc_now_iso(),
+        )
+        self._write_json_atomic(
+            self._locks_dir,
+            self.poller_metadata_path(norm),
+            meta.to_dict(),
+            prefix="poller.",
+        )
+        return meta
+
+    def get_poller_metadata(self, key: CursorKey) -> Optional[PollerMetadata]:
+        """Read recorded poller metadata for `key`, or None if missing/malformed."""
+        meta_path = self.poller_metadata_path(key)
+        if not os.path.exists(meta_path):
+            return None
+        try:
+            with open(meta_path, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+            if not isinstance(raw, dict):
+                return None
+            return PollerMetadata.from_dict(raw)
+        except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError):
+            return None
+
+    def unregister_poller(self, key: CursorKey, *, token: Optional[str] = None) -> None:
+        """Remove poller metadata (and matching stop sentinel) on poller exit."""
+        norm = key.normalized()
+        meta_path = self.poller_metadata_path(norm)
+        if token is not None:
+            current = self.get_poller_metadata(norm)
+            if current is None or current.token == token:
+                self._remove_file_silent(meta_path)
+            if self.is_stop_requested(norm, token=token):
+                self._remove_file_silent(self.stop_sentinel_path(norm))
+        else:
+            self._remove_file_silent(meta_path)
+            self._remove_file_silent(self.stop_sentinel_path(norm))
+
+    def request_stop(self, key: CursorKey, *, token: Optional[str] = None) -> str:
+        """Create a stop sentinel signaling an active local poller to exit cleanly."""
+        norm = key.normalized()
+        create_restricted_dir(self._locks_dir)
+        stop_path = self.stop_sentinel_path(norm)
+        payload = json.dumps(
+            {"requestedAt": _utc_now_iso(), "token": token},
+            sort_keys=True,
+        )
+        write_restricted_file(stop_path, f"{payload}\n")
+        return stop_path
+
+    def is_stop_requested(self, key: CursorKey, *, token: Optional[str] = None) -> bool:
+        """Return True if a stop sentinel targeting this poller exists on disk."""
+        stop_path = self.stop_sentinel_path(key)
+        if not os.path.exists(stop_path):
+            return False
+        if token is None:
+            return True
+        try:
+            with open(stop_path, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+        except (OSError, json.JSONDecodeError):
+            return True
+        if not isinstance(raw, dict):
+            return True
+        target_token = raw.get("token")
+        return target_token is None or str(target_token) == token
+
+    def clear_poller_state(self, key: CursorKey) -> None:
+        """Best-effort cleanup of stale poller metadata and stop sentinel files."""
+        norm = key.normalized()
+        self._remove_file_silent(self.stop_sentinel_path(norm))
+        self._remove_file_silent(self.poller_metadata_path(norm))
+
+    @staticmethod
+    def _remove_file_silent(path: str) -> None:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+    @staticmethod
+    def _write_json_atomic(
+        target_dir: str,
+        target_path: str,
+        data: dict[str, Any],
+        *,
+        prefix: str,
+    ) -> None:
+        create_restricted_dir(target_dir)
+        tmp_path: Optional[str] = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=target_dir,
+                prefix=prefix,
+                suffix=".tmp",
+                delete=False,
+            ) as tmp_file:
+                tmp_path = tmp_file.name
+                chmod_if_posix(tmp_path, OWNER_ONLY_FILE_MODE)
+                json.dump(data, tmp_file, indent=2, sort_keys=True)
+                tmp_file.write("\n")
+                tmp_file.flush()
+                os.fsync(tmp_file.fileno())
+            os.replace(tmp_path, target_path)
+            chmod_if_posix(target_path, OWNER_ONLY_FILE_MODE)
+            tmp_path = None
+        finally:
+            if tmp_path is not None and os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
 
     def _store_lock(self) -> ConsumerLock:
         lock_path = os.path.join(self._locks_dir, "store.lock")
@@ -353,7 +563,7 @@ class CursorStore:
                 self._write_all_atomic_unlocked(all_records)
                 return record
 
-    def reset_cursor(self, key: CursorKey) -> bool:
+    def reset_cursor(self, key: CursorKey, *, wait_timeout_sec: float = 0.0) -> bool:
         """Atomically remove the stored cursor entry for `key`.
 
         Returns:
@@ -361,7 +571,27 @@ class CursorStore:
         """
         norm = key.normalized()
         storage_key = norm.storage_key()
-        with self.consumer_lock(norm):
+        with self.consumer_lock(norm, wait_timeout_sec=wait_timeout_sec):
+            with self._store_lock():
+                all_records = self._read_all_unlocked()
+                if storage_key not in all_records:
+                    return False
+                del all_records[storage_key]
+                self._write_all_atomic_unlocked(all_records)
+                return True
+
+    def delete_cursor_and_cleanup(
+        self, key: CursorKey, *, wait_timeout_sec: float = 0.0
+    ) -> bool:
+        """Clear poller/stop metadata and delete any stored cursor under the consumer lock.
+
+        Returns:
+            True if a cursor existed and was removed, False if none existed.
+        """
+        norm = key.normalized()
+        storage_key = norm.storage_key()
+        with self.consumer_lock(norm, wait_timeout_sec=wait_timeout_sec):
+            self.clear_poller_state(norm)
             with self._store_lock():
                 all_records = self._read_all_unlocked()
                 if storage_key not in all_records:

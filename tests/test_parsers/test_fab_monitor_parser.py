@@ -211,3 +211,108 @@ def test_monitor_subscribe_help_includes_delivery_poll_modes_exit_codes_and_secu
     raw_flag = next(f for f in data["flags"] if f["name"] == "--raw")
     assert raw_flag["type"] == "boolean"
     assert "verbatim" in raw_flag["description"].lower()
+
+
+def test_monitor_unsubscribe_parser_defaults_and_flags_success(
+    parser: CustomArgumentParser,
+) -> None:
+    args = parser.parse_args(
+        [
+            "monitor",
+            "unsubscribe",
+            "MyWs.Workspace/MyAct.Reflex/11111111-2222-3333-4444-555555555555",
+        ]
+    )
+    assert args.command == "monitor"
+    assert args.monitor_command == "unsubscribe"
+    assert args.path == [
+        "MyWs.Workspace/MyAct.Reflex/11111111-2222-3333-4444-555555555555"
+    ]
+    assert args.consumer == "default"
+    assert args.poll is False
+    assert args.push is False
+    assert args.output_format is None
+    assert Command.get_command_path(args) == "monitor unsubscribe"
+
+    poll_json_args = parser.parse_args(
+        [
+            "monitor",
+            "unsubscribe",
+            "MyWs.Workspace/Sub.Folder/MyAct.Reflex/HighCpu",
+            "--consumer",
+            "triage",
+            "--poll",
+            "--json",
+        ]
+    )
+    assert poll_json_args.consumer == "triage"
+    assert poll_json_args.poll is True
+    assert poll_json_args.push is False
+    assert poll_json_args.output_format == "json"
+
+    push_fmt_args = parser.parse_args(
+        [
+            "monitor",
+            "unsubscribe",
+            "MyWs.Workspace/MyAct.Reflex/HighCpu",
+            "--push",
+            "--output_format",
+            "text",
+        ]
+    )
+    assert push_fmt_args.push is True
+    assert push_fmt_args.poll is False
+    assert push_fmt_args.output_format == "text"
+
+
+def test_monitor_unsubscribe_parser_mutually_exclusive_poll_and_push_failure(
+    parser: CustomArgumentParser,
+) -> None:
+    with pytest.raises(SystemExit) as exc:
+        parser.parse_args(
+            [
+                "monitor",
+                "unsubscribe",
+                "MyWs.Workspace/MyAct.Reflex/rule1",
+                "--poll",
+                "--push",
+            ]
+        )
+    assert exc.value.code == 2
+
+
+def test_monitor_group_help_and_unsubscribe_help_text_and_json_success(
+    parser: CustomArgumentParser, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as exc_group:
+        parser.parse_args(["monitor", "--help"])
+    assert exc_group.value.code == 0
+    group_help = capsys.readouterr().out
+    assert "unsubscribe" in group_help
+
+    with pytest.raises(SystemExit) as exc_text:
+        parser.parse_args(["monitor", "unsubscribe", "--help"])
+    assert exc_text.value.code == 0
+    text_help = " ".join(capsys.readouterr().out.split())
+    assert "--poll" in text_help
+    assert "--push" in text_help
+    assert "--consumer" in text_help
+    assert "Ctrl+C" in text_help
+    assert "NotSupported" in text_help
+    assert "cursors.json" in text_help
+
+    with pytest.raises(SystemExit) as exc_json:
+        parser.parse_args(["monitor", "unsubscribe", "--help", "--json"])
+    assert exc_json.value.code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["command"] == "monitor unsubscribe"
+    data = payload["result"]["data"][0]
+    notes_joined = " ".join(data["notes"])
+    assert "--poll" in notes_joined
+    assert "--push" in notes_joined
+    assert "Idempotent" in notes_joined
+    assert "NotSupported" in notes_joined
+    flag_names = {f["name"] for f in data["flags"]}
+    assert {"--consumer", "--poll", "--push", "--json", "--output_format"}.issubset(
+        flag_names
+    )

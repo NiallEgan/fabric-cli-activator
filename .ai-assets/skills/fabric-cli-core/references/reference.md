@@ -834,6 +834,20 @@ fab monitor subscribe "Workspace.Workspace/MyAlerts.Reflex/<rule-name-or-id>" --
 fab monitor subscribe "Workspace.Workspace/MyAlerts.Reflex/<rule-name-or-id>" --poll-mode stream
 ```
 
+### monitor unsubscribe - Stop Poller and Tear Down Subscription
+
+Cleanly separates pausing (Ctrl+C / stopping a shell preserves the saved cursor so you can resume with zero gaps) from unsubscribing (full teardown: stops any running local poller without emitting a false event, deletes the saved cursor, and cleans up stale poller metadata). Idempotent when idle.
+
+```bash
+# Unsubscribe default consumer (stops active local poller if running and deletes saved cursor)
+fab monitor unsubscribe "Workspace.Workspace/MyAlerts.Reflex/<rule-name-or-id>"
+
+# Unsubscribe a named consumer with JSON output
+fab monitor unsubscribe "Workspace.Workspace/MyAlerts.Reflex/<rule-name-or-id>" --consumer triage --json
+```
+
+`--poll` is the default delivery mode; `--push` is reserved for future webhook-based push unsubscribe and exits with code `2` (`[NotSupported]`).
+
 ### monitor cursor - Manage Persisted Cursors
 
 ```bash

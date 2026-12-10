@@ -160,4 +160,5 @@ When a user asks to watch or react to a business/data event or alert in a Fabric
 - Find `.Reflex` items in the workspace with `fab ls "<ws>.Workspace"`, then list their rules: `fab monitor list "<ws>.Workspace/<item>.Reflex"`
 - Subscribe in a background async shell using the bare default command (omit `--poll`, `--poll-mode`, `--start-from`, and `--no-cursor` — defaults already poll in one-time mode from now and persist the local cursor): `fab monitor subscribe "<ws>.Workspace/<item>.Reflex/<rule>"`
 - For continuous monitoring, after each batch arrives and is handled, **immediately re-run the same bare `fab monitor subscribe "<ws>.Workspace/<item>.Reflex/<rule>"`** in a background async shell so subsequent alerts are never missed.
+- Stop and tear down a subscription when the user asks to unsubscribe: `fab monitor unsubscribe "<ws>.Workspace/<item>.Reflex/<rule>"` (cleanly stops any running local poller for that rule/consumer and deletes its saved cursor; pausing via Ctrl+C or stopping a shell keeps the cursor for gap-free resume).
 - Manage persisted cursors when needed: `fab monitor cursor show|rewind|reset "<ws>.Workspace/<item>.Reflex/<rule>"`

@@ -53,6 +53,20 @@ class MonitorErrors:
         )
 
     @staticmethod
+    def push_unsubscribe_not_implemented() -> str:
+        return (
+            "Webhook-based '--push' unsubscribe is not implemented yet. "
+            "Use '--poll' (default) instead"
+        )
+
+    @staticmethod
+    def unsubscribe_stop_failed(path: str, consumer: str) -> str:
+        return (
+            f"Unable to stop active local poller for '{path}' (consumer '{consumer}'). "
+            "Stop the poller process manually and retry"
+        )
+
+    @staticmethod
     def poll_mode_requires_poll() -> str:
         return "'--poll-mode' cannot be combined with '--push'"
 

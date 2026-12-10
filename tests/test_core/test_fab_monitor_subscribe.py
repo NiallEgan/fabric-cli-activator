@@ -843,3 +843,99 @@ def test_monitor_cursor_show_rewind_reset_json_and_text_success(
         reset_out = json.loads(capsys.readouterr().out)
         assert reset_out["status"] == "Success"
         assert store.get_cursor(key) is None
+
+
+def test_subscribe_registers_poller_metadata_and_exits_cleanly_on_stop_sentinel(
+    tmp_path: Path,
+) -> None:
+    store = CursorStore(base_dir=str(tmp_path / "events"))
+    key = CursorKey(WS_ID, ACT_ID, RULE_ID, "default")
+    observed_meta: list[Any] = []
+
+    def _sleep_and_trigger_stop(seconds: float) -> None:
+        observed_meta.append(store.get_poller_metadata(key))
+        store.request_stop(key)
+
+    client = _ScriptedEventClient(
+        [
+            PollResult(events=[], cursor="c0", has_more=False, next_poll_ms=5000),
+            PollResult(
+                events=[{"___id": "should-not-be-polled"}],
+                cursor="c1",
+                has_more=False,
+                next_poll_ms=5000,
+            ),
+        ]
+    )
+    stdout = io.StringIO()
+    stderr = io.StringIO()
+
+    with patch(
+        "fabric_cli.core.fab_handle_context.get_command_context",
+        return_value=_make_reflex_item(),
+    ):
+        rc = run_subscribe(
+            _make_subscribe_args(),
+            client=client,
+            cursor_store=store,
+            token_checker=lambda: "tok",
+            stdout=stdout,
+            stderr=stderr,
+            sleep_fn=_sleep_and_trigger_stop,
+        )
+
+    assert rc == fab_constant.EXIT_CODE_SUCCESS
+    assert stdout.getvalue() == ""
+    assert stderr.getvalue() == ""
+    assert len(client.calls) == 1
+    assert observed_meta[0] is not None
+    assert observed_meta[0].rule_id == RULE_ID
+    assert store.get_poller_metadata(key) is None
+    assert store.is_stop_requested(key) is False
+
+
+def test_subscribe_stop_sentinel_during_inflight_poll_emits_no_event_or_cursor(
+    tmp_path: Path,
+) -> None:
+    store = CursorStore(base_dir=str(tmp_path / "events"))
+    key = CursorKey(WS_ID, ACT_ID, RULE_ID, "default")
+
+    class _StopDuringPollClient(_ScriptedEventClient):
+        def poll_events(
+            self,
+            workspace_id: str,
+            artifact_id: str,
+            rule_id: str,
+            cursor: str | None,
+            max_events: int,
+            start_from: str | None = None,
+        ) -> PollResult:
+            store.request_stop(key)
+            return PollResult(
+                events=[{"___id": "late-event", "value": 42}],
+                cursor="should-not-be-saved",
+                has_more=False,
+                next_poll_ms=5000,
+            )
+
+    stdout = io.StringIO()
+    stderr = io.StringIO()
+
+    with patch(
+        "fabric_cli.core.fab_handle_context.get_command_context",
+        return_value=_make_reflex_item(),
+    ):
+        rc = run_subscribe(
+            _make_subscribe_args(),
+            client=_StopDuringPollClient([]),
+            cursor_store=store,
+            token_checker=lambda: "tok",
+            stdout=stdout,
+            stderr=stderr,
+        )
+
+    assert rc == fab_constant.EXIT_CODE_SUCCESS
+    assert stdout.getvalue() == ""
+    assert stderr.getvalue() == ""
+    assert store.get_cursor(key) is None
+    assert store.get_poller_metadata(key) is None

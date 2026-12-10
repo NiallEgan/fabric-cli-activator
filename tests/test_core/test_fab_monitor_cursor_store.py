@@ -112,3 +112,54 @@ def test_consumer_lock_prevents_overlapping_same_consumer_and_allows_distinct(
 
     with store.consumer_lock(key_same):
         pass
+
+
+def test_poller_metadata_stop_sentinel_and_cleanup_success(tmp_path: Path) -> None:
+    store = CursorStore(base_dir=str(tmp_path / "events"))
+    key = CursorKey(WS_ID, ACT_ID, RULE_ID, "default")
+
+    assert store.is_consumer_locked(key) is False
+    assert store.get_poller_metadata(key) is None
+    assert store.is_stop_requested(key) is False
+
+    # Stale stop sentinel created before registration is cleared on register_poller
+    store.request_stop(key)
+    assert store.is_stop_requested(key) is True
+
+    with store.consumer_lock(key):
+        assert store.is_consumer_locked(key) is True
+        meta = store.register_poller(key, pid=4242, token="tok-1")
+        assert meta.pid == 4242
+        assert meta.token == "tok-1"
+        assert store.is_stop_requested(key, token="tok-1") is False
+
+        loaded = store.get_poller_metadata(key)
+        assert loaded is not None
+        assert loaded.pid == 4242
+        assert loaded.token == "tok-1"
+
+        # Stop sentinel targeted at a different token does not match tok-1
+        store.request_stop(key, token="other-tok")
+        assert store.is_stop_requested(key, token="tok-1") is False
+        assert store.is_stop_requested(key, token="other-tok") is True
+
+        # Stop sentinel matching tok-1 triggers stop
+        store.request_stop(key, token="tok-1")
+        assert store.is_stop_requested(key, token="tok-1") is True
+
+        store.unregister_poller(key, token="tok-1")
+        assert store.get_poller_metadata(key) is None
+        assert store.is_stop_requested(key, token="tok-1") is False
+
+    assert store.is_consumer_locked(key) is False
+
+    # delete_cursor_and_cleanup removes both cursor and stale metadata/stop files
+    store.save_cursor(key, "c1", record_previous=False)
+    store.register_poller(key, pid=9999, token="stale-tok")
+    store.request_stop(key, token="stale-tok")
+
+    assert store.delete_cursor_and_cleanup(key) is True
+    assert store.get_cursor(key) is None
+    assert store.get_poller_metadata(key) is None
+    assert store.is_stop_requested(key) is False
+    assert store.delete_cursor_and_cleanup(key) is False

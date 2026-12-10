@@ -52,6 +52,7 @@ class Command(Enum):
 
     # MONITOR commands
     MONITOR_SUBSCRIBE = "monitor subscribe"
+    MONITOR_UNSUBSCRIBE = "monitor unsubscribe"
     MONITOR_LIST = "monitor list"
     MONITOR_CURSOR_SHOW = "monitor cursor show"
     MONITOR_CURSOR_REWIND = "monitor cursor rewind"

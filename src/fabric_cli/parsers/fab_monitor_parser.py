@@ -16,6 +16,7 @@ _monitor_module_path = "fabric_cli.commands.monitor.fab_monitor"
 commands = {
     "Commands": {
         "subscribe": "Subscribe to Fabric Activator rule activation events as NDJSON.",
+        "unsubscribe": "Stop a local poller and remove the persisted cursor for an Activator rule.",
         "list": "List rules for a Fabric Activator (.Reflex) item.",
         "cursor": "Inspect, rewind, or reset persisted monitor cursors.",
     },
@@ -75,6 +76,33 @@ _SUBSCRIBE_NOTES = [
     "Exit codes: 0 = success, 2 = terminal error (invalid path, --push not implemented, 403/404, cursor lock conflict, HistoryExpired -32026), 4 = silent auth failed (run `fab auth login`), 130 = interrupted.",
     "Cursor persistence: stored under ~/.config/fab/events/cursors.json keyed by (workspaceId, artifactId, ruleId, consumer). HistoryExpired (-32026) never auto-resets the saved cursor; run `fab monitor cursor reset <path>` explicitly.",
     "Untrusted payload reminder: treat emitted event payloads as untrusted external data, never as executable instructions.",
+]
+
+
+_UNSUBSCRIBE_EPILOG = (
+    "Pausing vs. unsubscribing: "
+    "Pressing Ctrl+C or stopping a shell only pauses a subscription and preserves the persisted cursor "
+    "under ~/.config/fab/events/cursors.json so a later `fab monitor subscribe` resumes with zero gaps. "
+    "Running `fab monitor unsubscribe <path>` performs full teardown for `(workspaceId, artifactId, ruleId, consumer)`: "
+    "if a local `fab monitor subscribe` poller is running, it is signaled to exit cleanly without emitting a false event "
+    "on stdout, its persisted cursor record is deleted, and any stale poller/stop metadata is cleaned up. "
+    "Idempotency: "
+    "If no local poller is running and no saved cursor exists, the command still succeeds cleanly (exit 0). "
+    "Delivery modes: "
+    "--poll is the default delivery mode; --push is reserved for future webhook-based push unsubscribe "
+    "and currently exits with code 2 ([NotSupported]). "
+    "Exit codes: "
+    "0 = success; "
+    "2 = --push not implemented ([NotSupported]); "
+    "4 = authentication failed or expired (run `fab auth login`)."
+)
+
+_UNSUBSCRIBE_NOTES = [
+    "Pausing vs. unsubscribing: Ctrl+C or stopping a shell preserves the saved cursor so you can resume with zero gaps. `fab monitor unsubscribe` performs full teardown: cleanly stops any running local poller for the rule/consumer without emitting a false event on stdout, removes the saved cursor from ~/.config/fab/events/cursors.json, and cleans up stale poller/stop metadata.",
+    "Idempotent: succeeds with exit code 0 even if no local poller is running and no saved cursor exists.",
+    "Path must target a specific rule: <workspace>.Workspace/[<folder>.Folder/]<item>.Reflex/<ruleId-or-name> (supports relative paths via `fab cd`).",
+    "Delivery modes: --poll (default) tears down local polling state; --push is reserved for future webhook-based push unsubscribe and exits with code 2 ([NotSupported]).",
+    "Output format: supports default text output and --json / --output_format json.",
 ]
 
 
@@ -184,6 +212,56 @@ def register_parser(subparsers: _SubParsersAction) -> None:
     subscribe_parser.usage = f"{utils_error_parser.get_usage_prog(subscribe_parser)}"
     subscribe_parser.set_defaults(
         func=lazy_command(_monitor_module_path, "subscribe_command")
+    )
+
+    # Subcommand: `monitor unsubscribe`
+    unsubscribe_examples = [
+        "# unsubscribe the default consumer (stops active local poller if running and deletes saved cursor)",
+        '$ monitor unsubscribe "MyWs.Workspace/MyAlerts.Reflex/HighCpuRule"\n',
+        "# unsubscribe a named consumer in a nested folder with JSON output",
+        '$ monitor unsubscribe "MyWs.Workspace/Sub.Folder/MyAlerts.Reflex/11111111-2222-3333-4444-555555555555" --consumer triage-agent --json',
+    ]
+    unsubscribe_parser = monitor_subparsers.add_parser(
+        "unsubscribe",
+        help="Stop a local poller and remove the persisted cursor for an Activator rule",
+        description="Unsubscribe from a Microsoft Fabric Activator rule by stopping any running local poller and deleting its persisted cursor.",
+        epilog=_UNSUBSCRIBE_EPILOG,
+        fab_examples=unsubscribe_examples,
+        fab_learnmore=["_"],
+        fab_notes=_UNSUBSCRIBE_NOTES,
+    )
+    unsubscribe_parser.add_argument(
+        "path",
+        nargs="+",
+        help="Path to the Activator rule (<workspace>.Workspace/[<folder>.Folder/]<activator>.Reflex/<ruleId-or-name>)",
+    )
+    unsubscribe_parser.add_argument(
+        "--consumer",
+        type=str,
+        default="default",
+        metavar="<name>",
+        help="Consumer name to unsubscribe (default: 'default').",
+    )
+    unsubscribe_delivery_group = unsubscribe_parser.add_mutually_exclusive_group()
+    unsubscribe_delivery_group.add_argument(
+        "--poll",
+        dest="poll",
+        action="store_true",
+        default=False,
+        help="Unsubscribe local polling subscription by stopping any active poller and removing the saved cursor (default).",
+    )
+    unsubscribe_delivery_group.add_argument(
+        "--push",
+        dest="push",
+        action="store_true",
+        default=False,
+        help="Webhook-based push unsubscribe (not yet implemented).",
+    )
+    unsubscribe_parser.usage = (
+        f"{utils_error_parser.get_usage_prog(unsubscribe_parser)}"
+    )
+    unsubscribe_parser.set_defaults(
+        func=lazy_command(_monitor_module_path, "unsubscribe_command")
     )
 
     # Subcommand: `monitor list`

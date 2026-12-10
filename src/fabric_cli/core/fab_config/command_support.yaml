@@ -44,6 +44,7 @@ commands:
       - reflex
     subcommands:
       subscribe:
+      unsubscribe:
       list:
       cursor_show:
       cursor_rewind:

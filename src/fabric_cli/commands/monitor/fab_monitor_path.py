@@ -159,6 +159,8 @@ def resolve_reflex_item(raw_path: str | list[str]) -> ResolvedReflexItem:
 def resolve_monitor_target(
     raw_path: str | list[str],
     client_factory: Callable[[], EventTransportClient],
+    *,
+    command: Command = Command.MONITOR_SUBSCRIBE,
 ) -> ResolvedMonitorTarget:
     """Resolve `Workspace.Workspace/[Folder.Folder/]Activator.Reflex/<ruleId-or-name>`.
 
@@ -217,7 +219,7 @@ def resolve_monitor_target(
             fab_constant.ERROR_UNSUPPORTED_ITEM_TYPE,
         )
 
-    item.check_command_support(Command.MONITOR_SUBSCRIBE)
+    item.check_command_support(command)
 
     workspace_id = item.workspace.id
     artifact_id = item.id

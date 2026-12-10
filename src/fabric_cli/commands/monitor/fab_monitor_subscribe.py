@@ -4,7 +4,9 @@
 """Subscription polling loop for `fab monitor subscribe` (`--poll` / `--push`)."""
 
 import json
+import signal
 import sys
+import threading
 import time
 from argparse import Namespace
 from contextlib import nullcontext
@@ -23,6 +25,7 @@ from fabric_cli.client.fab_api_event import (
 from fabric_cli.commands.monitor.fab_monitor_cursor_store import (
     CursorKey,
     CursorStore,
+    PollerMetadata,
 )
 from fabric_cli.commands.monitor.fab_monitor_path import (
     ResolvedMonitorTarget,
@@ -35,6 +38,32 @@ from fabric_cli.errors import ErrorMessages
 MIN_POLL_INTERVAL_SEC = 1.0
 INITIAL_BACKOFF_SEC = 1.0
 MAX_BACKOFF_SEC = 60.0
+STOP_POLL_SLICE_SEC = 0.2
+
+
+class _UnsubscribeRequested(Exception):
+    """Internal control-flow signal raised when externally unsubscribed."""
+
+
+def _sleep_interruptible(
+    duration_sec: float,
+    sleep_fn: Callable[[float], None],
+    stop_checker: Callable[[], bool],
+) -> bool:
+    """Sleep for `duration_sec`, returning True early if `stop_checker()` triggers."""
+    if stop_checker():
+        return True
+    if sleep_fn is not time.sleep:
+        sleep_fn(duration_sec)
+        return stop_checker()
+    deadline = time.monotonic() + duration_sec
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return stop_checker()
+        sleep_fn(min(STOP_POLL_SLICE_SEC, remaining))
+        if stop_checker():
+            return True
 
 
 def validate_start_from(value: str) -> str:
@@ -284,92 +313,153 @@ def run_subscribe(
 
     try:
         with lock_ctx:
-            current_cursor: Optional[str] = None
-            if not no_cursor:
-                existing = store.get_cursor(cursor_key)
-                if existing is not None:
-                    current_cursor = existing.cursor
+            poller_meta: Optional[PollerMetadata] = (
+                None if no_cursor else store.register_poller(cursor_key)
+            )
 
-            pending_start_from: Optional[str] = None
-            if current_cursor is None:
-                pending_start_from = start_from
-            elif start_from is not None:
-                _write_stderr(
-                    f"Warning: ignoring --start-from because a saved cursor already exists "
-                    f"for consumer '{consumer}'. Run 'fab monitor cursor reset {target.display_path}' to start fresh.",
-                    err,
-                )
+            def _should_stop() -> bool:
+                if poller_meta is None:
+                    return False
+                return store.is_stop_requested(cursor_key, token=poller_meta.token)
 
-            consecutive_errors = 0
+            prev_sigterm_handler: Any = None
+            sigterm_installed = False
+            if (
+                poller_meta is not None
+                and hasattr(signal, "SIGTERM")
+                and threading.current_thread() is threading.main_thread()
+            ):
+                prev_sigterm_handler = signal.getsignal(signal.SIGTERM)
 
-            while True:
+                def _handle_sigterm(signum: int, frame: Any) -> None:
+                    if _should_stop():
+                        raise _UnsubscribeRequested()
+                    if callable(prev_sigterm_handler):
+                        prev_sigterm_handler(signum, frame)
+                        return
+                    raise SystemExit(128 + signum)
+
                 try:
-                    result = active_client.poll_events(
-                        workspace_id=target.workspace_id,
-                        artifact_id=target.artifact_id,
-                        rule_id=target.rule_id,
-                        cursor=current_cursor,
-                        max_events=max_events,
-                        start_from=pending_start_from,
-                    )
-                except EventAuthError as exc:
-                    _write_stderr(f"[{exc.error_code}] {exc.message}", err)
-                    return fab_constant.EXIT_CODE_AUTHORIZATION_REQUIRED
-                except EventTerminalError as exc:
-                    if exc.mcp_code == MCP_ERR_HISTORY_EXPIRED:
-                        msg = ErrorMessages.Monitor.history_expired(
-                            exc.message, target.display_path, consumer
-                        )
-                        _write_stderr(f"[{exc.error_code}] {msg}", err)
-                    else:
-                        _write_stderr(f"[{exc.error_code}] {exc.message}", err)
-                    return fab_constant.EXIT_CODE_CANCELLED_OR_MISUSE_BUILTINS
-                except EventTransientError as exc:
-                    backoff = _compute_backoff(consecutive_errors, exc.retry_after_sec)
-                    consecutive_errors += 1
+                    signal.signal(signal.SIGTERM, _handle_sigterm)
+                    sigterm_installed = True
+                except (OSError, ValueError):
+                    sigterm_installed = False
+
+            try:
+                current_cursor: Optional[str] = None
+                if not no_cursor:
+                    existing = store.get_cursor(cursor_key)
+                    if existing is not None:
+                        current_cursor = existing.cursor
+
+                pending_start_from: Optional[str] = None
+                if current_cursor is None:
+                    pending_start_from = start_from
+                elif start_from is not None:
                     _write_stderr(
-                        f"Transient error [{exc.error_code}]: {exc.message}. "
-                        f"Retrying in {backoff:.1f}s...",
+                        f"Warning: ignoring --start-from because a saved cursor already exists "
+                        f"for consumer '{consumer}'. Run 'fab monitor cursor reset {target.display_path}' to start fresh.",
                         err,
                     )
-                    sleep_fn(backoff)
-                    continue
 
                 consecutive_errors = 0
 
-                if result.cursor is not None:
-                    pending_start_from = None
-
-                if result.events:
-                    _emit_ndjson_events(
-                        result.events,
-                        out,
-                        raw=raw_output,
-                        fallback_rule_id=target.rule_id,
-                    )
-                    if not no_cursor and result.cursor is not None:
-                        store.save_cursor(
-                            cursor_key, result.cursor, record_previous=True
-                        )
-                    if result.cursor is not None:
-                        current_cursor = result.cursor
-
-                    if poll_mode == "one-time":
+                while True:
+                    if _should_stop():
                         return fab_constant.EXIT_CODE_SUCCESS
-                else:
-                    if not no_cursor and result.cursor is not None:
-                        store.save_cursor(
-                            cursor_key, result.cursor, record_previous=False
+
+                    try:
+                        result = active_client.poll_events(
+                            workspace_id=target.workspace_id,
+                            artifact_id=target.artifact_id,
+                            rule_id=target.rule_id,
+                            cursor=current_cursor,
+                            max_events=max_events,
+                            start_from=pending_start_from,
                         )
+                    except EventAuthError as exc:
+                        if _should_stop():
+                            return fab_constant.EXIT_CODE_SUCCESS
+                        _write_stderr(f"[{exc.error_code}] {exc.message}", err)
+                        return fab_constant.EXIT_CODE_AUTHORIZATION_REQUIRED
+                    except EventTerminalError as exc:
+                        if _should_stop():
+                            return fab_constant.EXIT_CODE_SUCCESS
+                        if exc.mcp_code == MCP_ERR_HISTORY_EXPIRED:
+                            msg = ErrorMessages.Monitor.history_expired(
+                                exc.message, target.display_path, consumer
+                            )
+                            _write_stderr(f"[{exc.error_code}] {msg}", err)
+                        else:
+                            _write_stderr(f"[{exc.error_code}] {exc.message}", err)
+                        return fab_constant.EXIT_CODE_CANCELLED_OR_MISUSE_BUILTINS
+                    except EventTransientError as exc:
+                        if _should_stop():
+                            return fab_constant.EXIT_CODE_SUCCESS
+                        backoff = _compute_backoff(
+                            consecutive_errors, exc.retry_after_sec
+                        )
+                        consecutive_errors += 1
+                        _write_stderr(
+                            f"Transient error [{exc.error_code}]: {exc.message}. "
+                            f"Retrying in {backoff:.1f}s...",
+                            err,
+                        )
+                        if _sleep_interruptible(backoff, sleep_fn, _should_stop):
+                            return fab_constant.EXIT_CODE_SUCCESS
+                        continue
+
+                    if _should_stop():
+                        return fab_constant.EXIT_CODE_SUCCESS
+
+                    consecutive_errors = 0
+
                     if result.cursor is not None:
-                        current_cursor = result.cursor
+                        pending_start_from = None
 
-                if result.has_more:
-                    continue
+                    if result.events:
+                        _emit_ndjson_events(
+                            result.events,
+                            out,
+                            raw=raw_output,
+                            fallback_rule_id=target.rule_id,
+                        )
+                        if not no_cursor and result.cursor is not None:
+                            store.save_cursor(
+                                cursor_key, result.cursor, record_previous=True
+                            )
+                        if result.cursor is not None:
+                            current_cursor = result.cursor
 
-                poll_delay = max(MIN_POLL_INTERVAL_SEC, result.next_poll_ms / 1000.0)
-                sleep_fn(poll_delay)
+                        if poll_mode == "one-time":
+                            return fab_constant.EXIT_CODE_SUCCESS
+                    else:
+                        if not no_cursor and result.cursor is not None:
+                            store.save_cursor(
+                                cursor_key, result.cursor, record_previous=False
+                            )
+                        if result.cursor is not None:
+                            current_cursor = result.cursor
 
+                    if result.has_more:
+                        continue
+
+                    poll_delay = max(
+                        MIN_POLL_INTERVAL_SEC, result.next_poll_ms / 1000.0
+                    )
+                    if _sleep_interruptible(poll_delay, sleep_fn, _should_stop):
+                        return fab_constant.EXIT_CODE_SUCCESS
+            finally:
+                if sigterm_installed:
+                    try:
+                        signal.signal(signal.SIGTERM, prev_sigterm_handler)
+                    except (OSError, ValueError):
+                        pass
+                if poller_meta is not None:
+                    store.unregister_poller(cursor_key, token=poller_meta.token)
+
+    except _UnsubscribeRequested:
+        return fab_constant.EXIT_CODE_SUCCESS
     except FabricCLIError as exc:
         _write_stderr(str(exc), err)
         return fab_constant.EXIT_CODE_CANCELLED_OR_MISUSE_BUILTINS
