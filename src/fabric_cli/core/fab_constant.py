@@ -19,8 +19,7 @@ API_ENDPOINT_AZURE = validate_and_get_env_variable(
 )
 
 API_ENDPOINT_POWER_BI = (
-    validate_and_get_env_variable(
-        "FAB_API_ENDPOINT_POWER_BI", "api.powerbi.com")
+    validate_and_get_env_variable("FAB_API_ENDPOINT_POWER_BI", "api.powerbi.com")
     + "/v1.0/myorg"
 )
 
@@ -149,6 +148,7 @@ COMMAND_AUTH_DESCRIPTION = "Authenticate with Fabric."
 COMMAND_AUTH_STATUS_DESCRIPTION = "Display active account and authentication state."
 COMMAND_FS_DESCRIPTION = "Workspace, item and file system operations."
 COMMAND_JOBS_DESCRIPTION = "Manage and schedule jobs."
+COMMAND_EVENT_DESCRIPTION = "Monitor and manage Fabric Activator events."
 COMMAND_TABLES_DESCRIPTION = "Manage Delta tables."
 COMMAND_SHORTCUTS_DESCRIPTION = "Manage shorcuts."
 COMMAND_ACLS_DESCRIPTION = "Manage access control lists [admin]."
@@ -291,12 +291,16 @@ ERROR_UNIVERSAL_SECURITY_DISABLED = "UniversalSecurityDisabled"
 ERROR_SPN_AUTH_MISSING = "ServicePrincipalAuthMissing"
 ERROR_JOB_FAILED = "JobFailed"
 ERROR_IN_DEPLOYMENT = "DeploymentFailed"
+ERROR_HISTORY_EXPIRED = "HistoryExpired"
+ERROR_CURSOR_LOCKED = "CursorLocked"
 
 # Exit codes
 EXIT_CODE_SUCCESS = 0
 EXIT_CODE_ERROR = 1
 EXIT_CODE_CANCELLED_OR_MISUSE_BUILTINS = 2
 EXIT_CODE_AUTHORIZATION_REQUIRED = 4
+EXIT_CODE_TIMEOUT = 124
+EXIT_CODE_INTERRUPTED = 130
 
 # Contextual commands
 OS_COMMANDS = {

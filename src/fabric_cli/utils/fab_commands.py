@@ -31,6 +31,7 @@ COMMANDS = {
     },
     "Resource Commands": {
         "acl": fab_constant.COMMAND_ACLS_DESCRIPTION,
+        "event": fab_constant.COMMAND_EVENT_DESCRIPTION,
         "label": fab_constant.COMMAND_LABELS_DESCRIPTION,
         "job": fab_constant.COMMAND_JOBS_DESCRIPTION,
         "table": fab_constant.COMMAND_TABLES_DESCRIPTION,

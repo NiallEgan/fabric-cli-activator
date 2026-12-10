@@ -39,6 +39,15 @@ commands:
           - gateway
           - connection
   
+  event:
+    supported_items:
+      - reflex
+    subcommands:
+      monitor:
+      cursor_show:
+      cursor_rewind:
+      cursor_reset:
+
   job:
     supported_items:
       - spark_job_definition

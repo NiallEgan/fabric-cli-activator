@@ -7,6 +7,7 @@ from .common import CommonErrors
 from .config import ConfigErrors
 from .context import ContextErrors
 from .cp import CpErrors
+from .event import EventErrors
 from .find import FindErrors
 from .hierarchy import HierarchyErrors
 from .labels import LabelsErrors
@@ -23,6 +24,7 @@ class ErrorMessages:
     Config = ConfigErrors
     Context = ContextErrors
     Cp = CpErrors
+    Event = EventErrors
     Find = FindErrors
     Hierarchy = HierarchyErrors
     Labels = LabelsErrors

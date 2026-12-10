@@ -1,0 +1,84 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+
+class EventErrors:
+    """Error messages for Fabric Activator event monitoring and cursor commands."""
+
+    @staticmethod
+    def missing_rule_id(path: str) -> str:
+        return (
+            f"Missing rule ID or name in path '{path}'. "
+            "Expected '<workspace>.Workspace/[<folder>.Folder/]<activator>.Reflex/<ruleId-or-name>'"
+        )
+
+    @staticmethod
+    def invalid_event_path(path: str) -> str:
+        return (
+            f"Invalid event path '{path}'. "
+            "Expected '<workspace>.Workspace/[<folder>.Folder/]<activator>.Reflex/<ruleId-or-name>'"
+        )
+
+    @staticmethod
+    def unsupported_item_type(item_type: str) -> str:
+        return (
+            f"Event monitoring is only supported for Activator (.Reflex) items, "
+            f"got '.{item_type}'"
+        )
+
+    @staticmethod
+    def invalid_start_from(value: str) -> str:
+        return (
+            f"Invalid --start-from timestamp '{value}'. "
+            "Expected a UTC ISO 8601 timestamp ending in 'Z' or '+00:00' "
+            "(for example, '2026-01-15T10:30:00Z')"
+        )
+
+    @staticmethod
+    def invalid_consumer(consumer: str) -> str:
+        return f"Invalid --consumer '{consumer}'. Consumer name must be non-empty"
+
+    @staticmethod
+    def auth_refresh_failed() -> str:
+        return (
+            "Silent authentication failed or token expired. "
+            "Run 'fab auth login' to authenticate interactively"
+        )
+
+    @staticmethod
+    def rule_not_found(rule_ref: str, item_path: str) -> str:
+        return f"Rule '{rule_ref}' was not found in '{item_path}'"
+
+    @staticmethod
+    def rule_name_ambiguous(rule_name: str, matching_ids: list[str]) -> str:
+        ids_text = ", ".join(matching_ids)
+        return (
+            f"Rule name '{rule_name}' is ambiguous (matches rule IDs: {ids_text}). "
+            "Specify the rule GUID explicitly in the path"
+        )
+
+    @staticmethod
+    def cursor_locked(consumer: str, rule_id: str) -> str:
+        return (
+            f"Another event monitor already holds the cursor lock for rule '{rule_id}' "
+            f"and consumer '{consumer}'. Use a distinct '--consumer <name>' for an independent watcher"
+        )
+
+    @staticmethod
+    def cursor_not_found(path: str, consumer: str) -> str:
+        return f"No saved cursor found for '{path}' (consumer '{consumer}')"
+
+    @staticmethod
+    def cursor_no_previous(path: str, consumer: str) -> str:
+        return (
+            f"Cannot rewind cursor for '{path}' (consumer '{consumer}'): "
+            "no previous cursor is recorded"
+        )
+
+    @staticmethod
+    def history_expired(message: str, path: str, consumer: str) -> str:
+        consumer_flag = f" --consumer {consumer}" if consumer != "default" else ""
+        return (
+            f"{message}. Saved cursor was preserved and NOT auto-reset. "
+            f"To start fresh, run: fab event cursor reset {path}{consumer_flag}"
+        )

@@ -33,6 +33,9 @@ from fabric_cli.parsers.fab_fs_parser import (
     register_stop_parser,
     register_unassign_parser,
 )
+from fabric_cli.parsers.fab_event_parser import (
+    register_parser as register_event_parser,
+)
 from fabric_cli.parsers.fab_find_parser import (
     register_parser as register_find_parser,
 )
@@ -66,6 +69,7 @@ parserHandlers = [
     register_rm_parser,
     register_mkdir_parser,
     register_jobs_parser,
+    register_event_parser,
     register_bulk_export_parser,
 ]
 

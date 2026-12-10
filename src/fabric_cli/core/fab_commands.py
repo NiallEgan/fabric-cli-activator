@@ -50,6 +50,12 @@ class Command(Enum):
     # API commands
     API = "api"
 
+    # EVENT commands
+    EVENT_MONITOR = "event monitor"
+    EVENT_CURSOR_SHOW = "event cursor show"
+    EVENT_CURSOR_REWIND = "event cursor rewind"
+    EVENT_CURSOR_RESET = "event cursor reset"
+
     # JOB commands
     JOB_START = "job start"
     JOB_RUN = "job run"
@@ -107,6 +113,16 @@ class Command(Enum):
             return cli_command_string + " " + (args.tables_command or "")
         elif command_group == "job":
             return cli_command_string + " " + (args.jobs_command or "")
+        elif command_group == "event":
+            event_sub = getattr(args, "event_command", None) or ""
+            if event_sub == "cursor":
+                cursor_sub = getattr(args, "cursor_command", None) or ""
+                return (
+                    f"{cli_command_string} cursor {cursor_sub}"
+                    if cursor_sub
+                    else f"{cli_command_string} cursor"
+                )
+            return f"{cli_command_string} {event_sub}".strip()
         elif command_group == "api" or command_group == "desc":
             return cli_command_string
 
