@@ -40,15 +40,37 @@ commands:
           - connection
   
   monitor:
-    supported_items:
-      - reflex
     subcommands:
+      create:
+        supported_elements:
+          - workspace
+        supported_items:
+          - kql_database
+          - eventstream
+          - report
       subscribe:
+        supported_items:
+          - reflex
       unsubscribe:
+        supported_items:
+          - reflex
       list:
+        supported_elements:
+          - workspace
+        supported_items:
+          - reflex
+          - kql_database
+          - eventstream
+          - report
       cursor_show:
+        supported_items:
+          - reflex
       cursor_rewind:
+        supported_items:
+          - reflex
       cursor_reset:
+        supported_items:
+          - reflex
 
   job:
     supported_items:

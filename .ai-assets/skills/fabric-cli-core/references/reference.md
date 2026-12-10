@@ -811,12 +811,44 @@ fab table vacuum "Data.Workspace/LH.Lakehouse/Tables/temp_data" --retain_n_hours
 
 ## Monitor Commands
 
-Discover and continuously monitor business/data event and alert rules (`.Reflex` items) in Fabric workspaces.
+Create, discover, and continuously monitor business/data event and alert rules (`.Reflex` items) in Fabric workspaces.
+
+### monitor create - Create a Started Monitor Rule
+
+Creates one Activator monitor rule for a supported Fabric source and always starts it immediately (`shouldRun: true`). Outputs the canonical `monitor_path` (`/<workspace>.Workspace/[<folder>.Folder/]<activator>.Reflex/<ruleId>`) ready to pass into `fab monitor subscribe`.
+
+```bash
+# Real-Time Hub workspace events
+fab monitor create "Workspace.Workspace" '<entities-json>' --event-type Microsoft.Fabric.ItemCreateSucceeded [--event-group-type Microsoft.Fabric.WorkspaceEvents] [--activator "Workspace.Workspace/Alerts.Reflex"] [--dry-run] [--json]
+
+# KQL Database (event-time or --snapshot)
+fab monitor create "Workspace.Workspace/Telemetry.KQLDatabase" '<entities-json>' --query "Telemetry | project Timestamp, Value" --interval 300 --time-field Timestamp [--ingestion-delay 120] [--query-parameters '<params-json>'] [--activator "Workspace.Workspace/Alerts.Reflex"] [--dry-run] [--json]
+fab monitor create "Workspace.Workspace/Telemetry.KQLDatabase" '<entities-json>' --query "Telemetry | project Value" --interval 300 --snapshot [--json]
+
+# Eventstream
+fab monitor create "Workspace.Workspace/Events.Eventstream" '<entities-json>' [--eventstream-stream MainStream] [--activator "Workspace.Workspace/Alerts.Reflex"] [--dry-run] [--json]
+
+# Power BI Report
+fab monitor create "Workspace.Workspace/Revenue.Report" '<entities-json>' --powerbi-query '<query-json>' --metric-definition '<metric-json>' --dataset-id <guid> --page-id <page> --visual-id <visual> --measure-name <measure> --interval 300 [--dimension-value <val>] [--time-axis-filter-template <tpl>] [--ingestion-delay <sec>] [--dry-run] [--json]
+```
+
+- Entities must be an inline JSON array of downstream Rule, view, and action entities where the Rule reaches `"$sourceEvent"` directly or via a `SplitEvent`/attribute chain.
+- Validates entity references, `parentObject` links, `EmailMessage` recipients, and split-identity bindings locally before writing, then reads back the persisted definition to verify.
+- Use `--dry-run` to run all local checks and preview the resolved `monitor_path` and summary without creating or modifying any item.
 
 ### monitor list - List Monitorable Rules
 
+Polymorphic discovery across a specific Activator (`.Reflex`) item, an entire workspace (`.Workspace`), or a source item (`.KQLDatabase`, `.Eventstream`, `.Report`). Each row includes `monitor_path` ready for `fab monitor subscribe`.
+
 ```bash
+# Specific Activator (.Reflex) item
 fab monitor list "Workspace.Workspace/MyAlerts.Reflex" [--json]
+
+# All monitors in a workspace
+fab monitor list "Workspace.Workspace" [--activator "Workspace.Workspace/MyAlerts.Reflex"] [--search-workspace "Other.Workspace"] [--json]
+
+# Monitors bound to a source item (.KQLDatabase, .Eventstream, .Report)
+fab monitor list "Workspace.Workspace/Telemetry.KQLDatabase" [--search-workspace "Other.Workspace"] [--json]
 ```
 
 ### monitor subscribe - Subscribe to Rule Activation Events

@@ -739,10 +739,13 @@ def test_monitor_list_text_and_json_output_success(
         text_out = capsys.readouterr().out
         assert "name" in text_out
         assert "rule_id" in text_out
+        assert "monitor_path" in text_out
         assert "HighCpuRule" in text_out
         assert RULE_ID in text_out
+        assert f"{ITEM_PATH}/{RULE_ID}" in text_out
         assert "LowDiskRule" in text_out
         assert RULE_ID_2 in text_out
+        assert f"{ITEM_PATH}/{RULE_ID_2}" in text_out
 
         # JSON mode
         json_args = Namespace(
@@ -755,8 +758,16 @@ def test_monitor_list_text_and_json_output_success(
         payload = json.loads(capsys.readouterr().out)
         assert payload["status"] == "Success"
         assert payload["result"]["data"] == [
-            {"name": "HighCpuRule", "rule_id": RULE_ID},
-            {"name": "LowDiskRule", "rule_id": RULE_ID_2},
+            {
+                "name": "HighCpuRule",
+                "rule_id": RULE_ID,
+                "monitor_path": f"{ITEM_PATH}/{RULE_ID}",
+            },
+            {
+                "name": "LowDiskRule",
+                "rule_id": RULE_ID_2,
+                "monitor_path": f"{ITEM_PATH}/{RULE_ID_2}",
+            },
         ]
 
 

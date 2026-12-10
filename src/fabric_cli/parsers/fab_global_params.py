@@ -2,6 +2,16 @@
 # Licensed under the MIT License.
 
 import argparse
+import re
+
+
+def fabric_path(value: str) -> str:
+    """Reject ambiguous backslashes before resolving a Fabric path."""
+    if re.search(r"\\(?!/)", value):
+        raise argparse.ArgumentTypeError(
+            "Use / between Fabric path segments; \\/ escapes a literal slash."
+        )
+    return value
 
 
 def add_global_flags(

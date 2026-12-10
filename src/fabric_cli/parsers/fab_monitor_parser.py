@@ -6,6 +6,7 @@
 from argparse import Namespace, _SubParsersAction
 
 from fabric_cli.core import fab_constant
+from fabric_cli.parsers.fab_global_params import fabric_path
 from fabric_cli.parsers.fab_parser_validators import validate_positive_int
 from fabric_cli.utils import fab_error_parser as utils_error_parser
 from fabric_cli.utils import fab_ui as utils_ui
@@ -15,9 +16,10 @@ _monitor_module_path = "fabric_cli.commands.monitor.fab_monitor"
 
 commands = {
     "Commands": {
+        "create": "Create a Fabric Activator monitor rule for a supported source (starts running immediately).",
         "subscribe": "Subscribe to Fabric Activator rule activation events as NDJSON.",
         "unsubscribe": "Stop a local poller and remove the persisted cursor for an Activator rule.",
-        "list": "List rules for a Fabric Activator (.Reflex) item.",
+        "list": "List monitor rules for an Activator (.Reflex), workspace, or source item.",
         "cursor": "Inspect, rewind, or reset persisted monitor cursors.",
     },
 }
@@ -106,6 +108,94 @@ _UNSUBSCRIBE_NOTES = [
 ]
 
 
+_CREATE_EPILOG = (
+    "Supported sources: Real-Time Hub workspace events (<workspace>.Workspace with --event-type), "
+    "KQL Databases (.KQLDatabase with --query, --interval, and --time-field or --snapshot), "
+    "Eventstreams (.Eventstream with optional --eventstream-stream), and Power BI Reports (.Report with "
+    "--powerbi-query, --metric-definition, --dataset-id, --page-id, --visual-id, --measure-name, and --interval). "
+    "Entities may reach '$sourceEvent' directly from the Rule or through a SplitEvent/attribute chain "
+    "(per-object rules). Create validates entity references and action bindings locally, always creates "
+    "the rule in started/running mode (shouldRun: true), reads the persisted definition back to verify, "
+    'and outputs the canonical monitor_path ready for `fab monitor subscribe "<monitor_path>"`. '
+    "Use --dry-run to run every check without creating an Activator, wiring an Eventstream, or writing anything."
+)
+
+_CREATE_NOTES = [
+    "Always creates the monitor rule in started/running mode (shouldRun: true).",
+    "Supported sources: <workspace>.Workspace (Real-Time Hub workspace events via --event-type), .KQLDatabase (--query, --interval, and --time-field or --snapshot), .Eventstream (optional --eventstream-stream), and .Report (--powerbi-query, --metric-definition, --dataset-id, --page-id, --visual-id, --measure-name, --interval).",
+    "Pass inline JSON array of downstream Rule, view, and action entities; the Rule must reach '$sourceEvent' directly or through a SplitEvent/attribute chain.",
+    "Validates entity references, parentObject links, EmailMessage recipients, and split-identity action bindings locally before writing.",
+    "Use --activator <path>.Reflex to reuse an existing Activator or create one at that path; omit --activator to create a new Activator named after the Rule in the source workspace.",
+    "Use --dry-run to validate entities and preview the resolved monitor without creating or modifying any Fabric item.",
+    'Output includes the canonical monitor_path (/<workspace>.Workspace/[<folder>.Folder/]<activator>.Reflex/<ruleId>) ready to pass directly into `fab monitor subscribe "<monitor_path>"`.',
+]
+
+_LIST_NOTES = [
+    "Polymorphic discovery: pass a specific .Reflex item path to list its rules via Activator, a <workspace>.Workspace path to discover monitors across Activators in that workspace, or a source item path (.KQLDatabase, .Eventstream, .Report) to find monitors bound to that source.",
+    'Output includes each rule\'s canonical monitor_path ready to pass directly into `fab monitor subscribe "<monitor_path>"`.',
+    "For workspace or source item paths, use --activator to filter to one .Reflex item or repeat --search-workspace to include additional workspaces.",
+]
+
+
+def _add_kql_source_arguments(parser) -> None:
+    parser.add_argument("--query", help="Inline KQL query for a KQL Database source.")
+    parser.add_argument(
+        "--interval",
+        type=int,
+        help="Source query execution interval in seconds (60-86400).",
+    )
+    parser.add_argument(
+        "--time-field",
+        help="Datetime result column used as the KQL source event-time axis.",
+    )
+    parser.add_argument(
+        "--ingestion-delay",
+        type=int,
+        help="Late-arrival delay in seconds for KQL or Power BI event-time sources.",
+    )
+    parser.add_argument(
+        "--query-parameters",
+        dest="query_parameters_json",
+        help=(
+            "Inline JSON KQL parameters; defaults to a one-hour UTC window "
+            "when --time-field is set."
+        ),
+    )
+    parser.add_argument(
+        "--snapshot",
+        action="store_true",
+        help="Use snapshot mode without event-time settings.",
+    )
+
+
+def _add_powerbi_source_arguments(parser) -> None:
+    parser.add_argument(
+        "--powerbi-query",
+        dest="powerbi_query_json",
+        help="Inline JSON object for the Activator Power BI source query.",
+    )
+    parser.add_argument(
+        "--metric-definition",
+        dest="metric_definition_json",
+        help="Inline JSON DatasetMetric definition matching --powerbi-query.",
+    )
+    parser.add_argument(
+        "--dataset-id",
+        help="Power BI semantic model ID used by the report visual.",
+    )
+    parser.add_argument("--page-id", help="Report page ID for the selected visual.")
+    parser.add_argument("--visual-id", help="Selected report visual ID.")
+    parser.add_argument("--measure-name", help="Display name of the selected measure.")
+    parser.add_argument(
+        "--dimension-value",
+        help="Optional personalized dimension value represented in both filters.",
+    )
+    parser.add_argument(
+        "--time-axis-filter-template",
+        help="Optional Power BI event-time filter template.",
+    )
+
+
 def register_parser(subparsers: _SubParsersAction) -> None:
     """Register the `monitor` command group and its subcommands."""
     parser = subparsers.add_parser(
@@ -113,6 +203,67 @@ def register_parser(subparsers: _SubParsersAction) -> None:
     )
     parser.set_defaults(func=show_help)
     monitor_subparsers = parser.add_subparsers(dest="monitor_command")
+
+    # Subcommand: `monitor create`
+    create_examples = [
+        "# create a started Real-Time Hub workspace event monitor",
+        '$ monitor create Operations.Workspace \'[{"uniqueIdentifier":"...","type":"timeSeriesView-v1","payload":{...}}]\' --event-type Microsoft.Fabric.ItemCreateSucceeded\n',
+        "# create a started KQL Database monitor with event-time ingestion in a specific Activator",
+        "$ monitor create Operations.Workspace/Telemetry.KQLDatabase '<entities-json>' --activator Operations.Workspace/Sub.Folder/Alerts.Reflex --query \"Telemetry | project Timestamp, Value\" --interval 300 --time-field Timestamp\n",
+        "# validate an Eventstream monitor with --dry-run and JSON output",
+        "$ monitor create Operations.Workspace/Events.Eventstream '<entities-json>' --eventstream-stream MainStream --dry-run --json",
+    ]
+    create_parser = monitor_subparsers.add_parser(
+        "create",
+        help="Create a started Activator monitor rule for a supported source",
+        description="Create one started Microsoft Fabric Activator monitor rule for a workspace, KQL Database, Eventstream, or Power BI Report.",
+        epilog=_CREATE_EPILOG,
+        fab_examples=create_examples,
+        fab_learnmore=["_"],
+        fab_notes=_CREATE_NOTES,
+    )
+    create_parser.add_argument(
+        "path",
+        type=fabric_path,
+        metavar="<source-path>",
+        help="Workspace or source item path (<workspace>.Workspace, .KQLDatabase, .Eventstream, or .Report).",
+    )
+    create_parser.add_argument(
+        "entities_json",
+        metavar="<entities-json>",
+        help="Inline JSON array of downstream Rule, view, and action entities referencing '$sourceEvent'.",
+    )
+    create_parser.add_argument(
+        "--activator",
+        type=fabric_path,
+        help="Activator (.Reflex) item path to reuse or create.",
+    )
+    create_parser.add_argument(
+        "--event-type",
+        action="append",
+        dest="event_types",
+        help="Real-Time Hub workspace event type; repeat for multiple types.",
+    )
+    create_parser.add_argument(
+        "--event-group-type",
+        default="Microsoft.Fabric.WorkspaceEvents",
+        help="Real-Time Hub event group (default: Microsoft.Fabric.WorkspaceEvents).",
+    )
+    _add_kql_source_arguments(create_parser)
+    _add_powerbi_source_arguments(create_parser)
+    create_parser.add_argument(
+        "--eventstream-stream",
+        help="Eventstream output stream name; required when the topology has multiple streams.",
+    )
+    create_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Validate the monitor and show the result without writing.",
+    )
+    create_parser.usage = f"{utils_error_parser.get_usage_prog(create_parser)}"
+    create_parser.set_defaults(
+        func=lazy_command(_monitor_module_path, "create_command")
+    )
 
     # Subcommand: `monitor subscribe`
     subscribe_examples = [
@@ -266,23 +417,39 @@ def register_parser(subparsers: _SubParsersAction) -> None:
 
     # Subcommand: `monitor list`
     list_examples = [
-        "# list rules in an Activator item",
+        "# list rules in a specific Activator (.Reflex) item",
         "$ monitor list MyWs.Workspace/MyAct.Reflex\n",
-        "# list rules in a nested folder Activator as JSON",
-        "$ monitor list MyWs.Workspace/Sub.Folder/MyAct.Reflex --json",
+        "# discover all monitors in a workspace without knowing the .Reflex item name",
+        "$ monitor list MyWs.Workspace\n",
+        "# discover monitors attached to a KQL Database, Eventstream, or Report",
+        "$ monitor list MyWs.Workspace/Sub.Folder/Telemetry.KQLDatabase --json",
     ]
     list_parser = monitor_subparsers.add_parser(
         "list",
-        help="List rules for an Activator (.Reflex) item",
-        description="List monitorable rules in a Microsoft Fabric Activator (.Reflex) item.",
+        help="List monitor rules for an Activator (.Reflex), workspace, or source item",
+        description="List monitorable Activator rules for a .Reflex item, a workspace, or a supported source item (.KQLDatabase, .Eventstream, .Report).",
         fab_examples=list_examples,
         fab_learnmore=["_"],
+        fab_notes=_LIST_NOTES,
     )
     list_parser.add_argument(
         "path",
         nargs="*",
         default=["."],
-        help="Path to the Activator item (<workspace>.Workspace/[<folder>.Folder/]<activator>.Reflex). Defaults to current context.",
+        type=fabric_path,
+        help="Path to an Activator (.Reflex) item, workspace (.Workspace), or source item (.KQLDatabase, .Eventstream, .Report). Defaults to current context.",
+    )
+    list_parser.add_argument(
+        "--activator",
+        type=fabric_path,
+        help="Filter workspace or source discovery to a specific Activator (.Reflex) item path.",
+    )
+    list_parser.add_argument(
+        "--search-workspace",
+        action="append",
+        type=fabric_path,
+        default=[],
+        help="Additional workspace to search; repeat to search multiple workspaces (for workspace or source paths).",
     )
     list_parser.usage = f"{utils_error_parser.get_usage_prog(list_parser)}"
     list_parser.set_defaults(func=lazy_command(_monitor_module_path, "list_command"))

@@ -6,6 +6,7 @@
 import sys
 from argparse import Namespace
 
+from fabric_cli.commands.monitor import fab_monitor_create as monitor_create
 from fabric_cli.commands.monitor import fab_monitor_cursor as monitor_cursor
 from fabric_cli.commands.monitor import fab_monitor_list as monitor_list
 from fabric_cli.commands.monitor import fab_monitor_subscribe as monitor_subscribe
@@ -59,6 +60,12 @@ def unsubscribe_command(args: Namespace) -> int:
         if exc.status_code == fab_constant.ERROR_NOT_SUPPORTED:
             return fab_constant.EXIT_CODE_CANCELLED_OR_MISUSE_BUILTINS
         return fab_constant.EXIT_CODE_ERROR
+
+
+@handle_exceptions()
+@set_command_context()
+def create_command(args: Namespace) -> None:
+    monitor_create.create_monitor(args)
 
 
 @handle_exceptions()

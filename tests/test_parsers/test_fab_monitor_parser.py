@@ -316,3 +316,252 @@ def test_monitor_group_help_and_unsubscribe_help_text_and_json_success(
     assert {"--consumer", "--poll", "--push", "--json", "--output_format"}.issubset(
         flag_names
     )
+
+
+def test_trigger_command_group_and_deferred_monitor_verbs_not_registered(
+    parser: CustomArgumentParser,
+) -> None:
+    with pytest.raises(SystemExit) as exc_trigger:
+        parser.parse_args(["trigger", "--help"])
+    assert exc_trigger.value.code == 2
+
+    for verb in ("get", "update", "delete", "start", "stop"):
+        with pytest.raises(SystemExit) as exc_verb:
+            parser.parse_args(["monitor", verb, "--help"])
+        assert exc_verb.value.code == 2
+
+
+def test_monitor_create_parser_all_source_options_and_no_stopped_flag(
+    parser: CustomArgumentParser,
+) -> None:
+    rth_args = parser.parse_args(
+        [
+            "monitor",
+            "create",
+            "Operations.Workspace",
+            "[]",
+            "--activator",
+            "Operations.Workspace/Sub.Folder/Alerts.Reflex",
+            "--event-type",
+            "Microsoft.Fabric.ItemCreateSucceeded",
+            "--event-type",
+            "Microsoft.Fabric.ItemUpdateSucceeded",
+            "--event-group-type",
+            "Microsoft.Fabric.WorkspaceEvents",
+            "--dry-run",
+            "--json",
+        ]
+    )
+    assert rth_args.command == "monitor"
+    assert rth_args.monitor_command == "create"
+    assert rth_args.path == "Operations.Workspace"
+    assert rth_args.entities_json == "[]"
+    assert rth_args.activator == "Operations.Workspace/Sub.Folder/Alerts.Reflex"
+    assert rth_args.event_types == [
+        "Microsoft.Fabric.ItemCreateSucceeded",
+        "Microsoft.Fabric.ItemUpdateSucceeded",
+    ]
+    assert rth_args.event_group_type == "Microsoft.Fabric.WorkspaceEvents"
+    assert rth_args.dry_run is True
+    assert rth_args.output_format == "json"
+    assert not hasattr(rth_args, "stopped")
+    assert Command.get_command_path(rth_args) == "monitor create"
+
+    kql_args = parser.parse_args(
+        [
+            "monitor",
+            "create",
+            "Operations.Workspace/Telemetry.KQLDatabase",
+            "[]",
+            "--query",
+            "Telemetry | take 10",
+            "--interval",
+            "300",
+            "--time-field",
+            "Timestamp",
+            "--ingestion-delay",
+            "120",
+            "--query-parameters",
+            "[]",
+            "--snapshot",
+        ]
+    )
+    assert kql_args.query == "Telemetry | take 10"
+    assert kql_args.interval == 300
+    assert kql_args.time_field == "Timestamp"
+    assert kql_args.ingestion_delay == 120
+    assert kql_args.query_parameters_json == "[]"
+    assert kql_args.snapshot is True
+
+    es_args = parser.parse_args(
+        [
+            "monitor",
+            "create",
+            "Operations.Workspace/Events.Eventstream",
+            "[]",
+            "--eventstream-stream",
+            "MainStream",
+        ]
+    )
+    assert es_args.eventstream_stream == "MainStream"
+
+    pbi_args = parser.parse_args(
+        [
+            "monitor",
+            "create",
+            "Sales.Workspace/Revenue.Report",
+            "[]",
+            "--powerbi-query",
+            "{}",
+            "--metric-definition",
+            "{}",
+            "--dataset-id",
+            "66666666-7777-4888-8999-aaaaaaaaaaaa",
+            "--page-id",
+            "ReportSection",
+            "--visual-id",
+            "visual1",
+            "--measure-name",
+            "Revenue",
+            "--interval",
+            "300",
+            "--dimension-value",
+            "North",
+            "--time-axis-filter-template",
+            "template",
+            "--ingestion-delay",
+            "60",
+        ]
+    )
+    assert pbi_args.powerbi_query_json == "{}"
+    assert pbi_args.metric_definition_json == "{}"
+    assert pbi_args.dataset_id == "66666666-7777-4888-8999-aaaaaaaaaaaa"
+    assert pbi_args.page_id == "ReportSection"
+    assert pbi_args.visual_id == "visual1"
+    assert pbi_args.measure_name == "Revenue"
+    assert pbi_args.dimension_value == "North"
+    assert pbi_args.time_axis_filter_template == "template"
+    assert pbi_args.ingestion_delay == 60
+
+    with pytest.raises(SystemExit) as exc_stopped:
+        parser.parse_args(
+            ["monitor", "create", "Operations.Workspace", "[]", "--stopped"]
+        )
+    assert exc_stopped.value.code == 2
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["monitor", "create", r"Operations.Workspace\Telemetry.KQLDatabase", "[]"],
+        [
+            "monitor",
+            "create",
+            "Operations.Workspace",
+            "[]",
+            "--activator",
+            r"Operations.Workspace\Alerts.Reflex",
+        ],
+        ["monitor", "list", r"Operations.Workspace\Alerts.Reflex"],
+    ],
+)
+def test_monitor_fabric_path_rejects_ambiguous_backslashes(
+    parser: CustomArgumentParser,
+    arguments: list[str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit) as exc:
+        parser.parse_args(arguments)
+    assert exc.value.code == 2
+    assert "Use / between Fabric path segments" in capsys.readouterr().err
+
+
+def test_monitor_fabric_path_preserves_escaped_slash(
+    parser: CustomArgumentParser,
+) -> None:
+    args = parser.parse_args(
+        ["monitor", "create", r"Operations.Workspace/Q1\/Q2.KQLDatabase", "[]"]
+    )
+    assert args.path == r"Operations.Workspace/Q1\/Q2.KQLDatabase"
+
+
+def test_monitor_create_and_list_help_text_and_json_success(
+    parser: CustomArgumentParser, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as exc_group:
+        parser.parse_args(["monitor", "--help"])
+    assert exc_group.value.code == 0
+    group_help = capsys.readouterr().out
+    assert "create" in group_help
+    assert "subscribe" in group_help
+    assert "unsubscribe" in group_help
+    assert "list" in group_help
+    assert "cursor" in group_help
+
+    with pytest.raises(SystemExit) as exc_create_text:
+        parser.parse_args(["monitor", "create", "--help"])
+    assert exc_create_text.value.code == 0
+    create_text = " ".join(capsys.readouterr().out.split())
+    assert "$sourceEvent" in create_text
+    assert "--dry-run" in create_text
+    assert "monitor_path" in create_text
+    assert "shouldRun: true" in create_text
+    assert "--stopped" not in create_text
+
+    with pytest.raises(SystemExit) as exc_create_json:
+        parser.parse_args(["monitor", "create", "--help", "--json"])
+    assert exc_create_json.value.code == 0
+    create_payload = json.loads(capsys.readouterr().out)
+    assert create_payload["command"] == "monitor create"
+    create_data = create_payload["result"]["data"][0]
+    create_flags = {f["name"] for f in create_data["flags"]}
+    assert "--stopped" not in create_flags
+    assert {
+        "--activator",
+        "--event-type",
+        "--event-group-type",
+        "--query",
+        "--interval",
+        "--time-field",
+        "--ingestion-delay",
+        "--query-parameters",
+        "--snapshot",
+        "--eventstream-stream",
+        "--powerbi-query",
+        "--metric-definition",
+        "--dataset-id",
+        "--page-id",
+        "--visual-id",
+        "--measure-name",
+        "--dimension-value",
+        "--time-axis-filter-template",
+        "--dry-run",
+        "--json",
+    }.issubset(create_flags)
+    assert "monitor_path" in " ".join(create_data["notes"])
+
+    list_args = parser.parse_args(
+        [
+            "monitor",
+            "list",
+            "Operations.Workspace/Telemetry.KQLDatabase",
+            "--activator",
+            "Operations.Workspace/Alerts.Reflex",
+            "--search-workspace",
+            "Other.Workspace",
+            "--json",
+        ]
+    )
+    assert list_args.path == ["Operations.Workspace/Telemetry.KQLDatabase"]
+    assert list_args.activator == "Operations.Workspace/Alerts.Reflex"
+    assert list_args.search_workspace == ["Other.Workspace"]
+
+    with pytest.raises(SystemExit) as exc_list_json:
+        parser.parse_args(["monitor", "list", "--help", "--json"])
+    assert exc_list_json.value.code == 0
+    list_payload = json.loads(capsys.readouterr().out)
+    assert list_payload["command"] == "monitor list"
+    list_data = list_payload["result"]["data"][0]
+    list_flags = {f["name"] for f in list_data["flags"]}
+    assert {"--activator", "--search-workspace", "--json"}.issubset(list_flags)
+    assert "monitor_path" in " ".join(list_data["notes"])

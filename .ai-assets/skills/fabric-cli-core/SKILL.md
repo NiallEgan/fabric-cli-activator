@@ -155,9 +155,15 @@ For detailed command syntax and working examples, see:
 
 ### Monitoring business/data events and alerts in Fabric workspaces
 
-When a user asks to watch or react to a business/data event or alert in a Fabric workspace (even if they don't name `.Reflex` or Activator):
+When a user asks to create, discover, watch, or react to a business/data event or alert in a Fabric workspace (even if they don't name `.Reflex` or Activator):
 
-- Find `.Reflex` items in the workspace with `fab ls "<ws>.Workspace"`, then list their rules: `fab monitor list "<ws>.Workspace/<item>.Reflex"`
+- Discover existing monitors from any scope — a workspace, a source item (`.KQLDatabase`, `.Eventstream`, `.Report`), or a specific `.Reflex` item — to get each rule's canonical `monitor_path`:
+  - `fab monitor list "<ws>.Workspace"`
+  - `fab monitor list "<ws>.Workspace/<source>.KQLDatabase"` (or `.Eventstream` / `.Report`)
+  - `fab monitor list "<ws>.Workspace/<item>.Reflex"`
+- Create a new monitor (always created in started/running mode) on a workspace (Real-Time Hub events), `.KQLDatabase`, `.Eventstream`, or `.Report`, optionally testing first with `--dry-run`:
+  - `fab monitor create "<source-path>" '<entities-json>' [--activator "<ws>.Workspace/<item>.Reflex"] [--dry-run] ...`
+  - Pass the returned canonical `monitor_path` directly into `fab monitor subscribe`.
 - Subscribe in a background async shell using the bare default command (omit `--poll`, `--poll-mode`, `--start-from`, and `--no-cursor` — defaults already poll in one-time mode from now and persist the local cursor): `fab monitor subscribe "<ws>.Workspace/<item>.Reflex/<rule>"`
 - For continuous monitoring, after each batch arrives and is handled, **immediately re-run the same bare `fab monitor subscribe "<ws>.Workspace/<item>.Reflex/<rule>"`** in a background async shell so subsequent alerts are never missed.
 - Stop and tear down a subscription when the user asks to unsubscribe: `fab monitor unsubscribe "<ws>.Workspace/<item>.Reflex/<rule>"` (cleanly stops any running local poller for that rule/consumer and deletes its saved cursor; pausing via Ctrl+C or stopping a shell keeps the cursor for gap-free resume).

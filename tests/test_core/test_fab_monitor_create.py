@@ -1,0 +1,1464 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+"""Unit tests for `fab monitor create` and polymorphic `fab monitor list`."""
+
+import base64
+import copy
+import json
+from argparse import Namespace
+from datetime import datetime, timezone
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from fabric_cli.commands.monitor import fab_monitor_create as monitor_create
+from fabric_cli.commands.monitor import fab_monitor_list as monitor_list
+from fabric_cli.core import fab_constant
+from fabric_cli.core.fab_exceptions import FabricCLIError
+from fabric_cli.core.fab_types import ItemType
+from fabric_cli.core.hiearchy.fab_folder import Folder
+from fabric_cli.core.hiearchy.fab_hiearchy import Item, Tenant, Workspace
+from fabric_cli.utils.fab_monitor_definition import encode_instances
+
+_REAL_READ_BACK = monitor_create._read_back_created_monitor
+
+
+@pytest.fixture(autouse=True)
+def _offline_create_checks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep create tests offline by bypassing live persisted readback by default."""
+    monkeypatch.setattr(
+        monitor_create,
+        "_read_back_created_monitor",
+        lambda args, target, source, rule_id, submitted: {
+            **submitted,
+            "verified": True,
+        },
+    )
+
+
+def _workspace(
+    name: str = "Operations",
+    ws_id: str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+) -> Workspace:
+    return Workspace(
+        name,
+        ws_id,
+        Tenant("Tenant", "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"),
+        "Workspace",
+    )
+
+
+def _monitor_entities(*, should_run: bool = False) -> list[dict[str, Any]]:
+    return [
+        {
+            "uniqueIdentifier": "11111111-1111-4111-8111-111111111111",
+            "type": "timeSeriesView-v1",
+            "payload": {
+                "name": "Run pipeline on item creation",
+                "definition": {
+                    "type": "Rule",
+                    "instance": {
+                        "templateId": "EventTrigger",
+                        "templateVersion": "1.2.4",
+                        "steps": [
+                            {
+                                "name": "FieldsDefaultsStep",
+                                "id": "22222222-2222-4222-8222-222222222222",
+                                "rows": [
+                                    {
+                                        "name": "EventSelector",
+                                        "kind": "Event",
+                                        "arguments": [
+                                            {
+                                                "name": "event",
+                                                "type": "complex",
+                                                "kind": "EventReference",
+                                                "arguments": [
+                                                    {
+                                                        "name": "entityId",
+                                                        "type": "string",
+                                                        "value": "$sourceEvent",
+                                                    }
+                                                ],
+                                            }
+                                        ],
+                                    }
+                                ],
+                            }
+                        ],
+                    },
+                    "settings": {"shouldRun": should_run},
+                },
+            },
+        },
+        {
+            "uniqueIdentifier": "33333333-3333-4333-8333-333333333333",
+            "type": "fabricItemAction-v1",
+            "payload": {"name": "Run pipeline"},
+        },
+    ]
+
+
+def _ref(kind: str, entity_id: str) -> dict[str, Any]:
+    return {
+        "name": "event" if kind == "EventReference" else "attribute",
+        "type": "complex",
+        "kind": kind,
+        "arguments": [{"name": "entityId", "type": "string", "value": entity_id}],
+    }
+
+
+def _per_object_entities(headline_attribute: str = "attr") -> list[dict[str, Any]]:
+    def view(
+        entity_id: str,
+        name: str,
+        definition_type: str,
+        instance: dict[str, Any] | None = None,
+        parent_object: str | None = "obj",
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "name": name,
+            "definition": {"type": definition_type},
+        }
+        if instance is not None:
+            payload["definition"]["instance"] = instance
+        if parent_object is not None:
+            payload["parentObject"] = {"targetUniqueIdentifier": parent_object}
+        if definition_type == "Rule":
+            payload["definition"]["settings"] = {"shouldRun": False}
+        return {
+            "uniqueIdentifier": entity_id,
+            "type": "timeSeriesView-v1",
+            "payload": payload,
+        }
+
+    return [
+        view("obj", "Furnace", "Object", parent_object=None),
+        view(
+            "identity",
+            "Furnace ID",
+            "Attribute",
+            {"templateId": "IdentityPartAttribute", "steps": []},
+        ),
+        view(
+            "split",
+            "Furnace events",
+            "Event",
+            {
+                "templateId": "SplitEvent",
+                "steps": [
+                    {
+                        "name": "SplitEventStep",
+                        "rows": [
+                            {
+                                "name": "EventSelector",
+                                "kind": "Event",
+                                "arguments": [_ref("EventReference", "$sourceEvent")],
+                            },
+                            {
+                                "name": "FieldIdMapping",
+                                "kind": "FieldIdMapping",
+                                "arguments": [
+                                    {
+                                        "name": "fieldName",
+                                        "type": "string",
+                                        "value": "FurnaceId",
+                                    },
+                                    _ref("AttributeReference", "identity"),
+                                ],
+                            },
+                        ],
+                    }
+                ],
+            },
+        ),
+        view(
+            "attr",
+            "Furnace ID for notification",
+            "Attribute",
+            {
+                "templateId": "BasicEventAttribute",
+                "steps": [
+                    {
+                        "name": "EventSelectStep",
+                        "rows": [
+                            {
+                                "name": "EventSelector",
+                                "kind": "Event",
+                                "arguments": [_ref("EventReference", "split")],
+                            },
+                            {
+                                "name": "EventFieldSelector",
+                                "kind": "EventField",
+                                "arguments": [
+                                    {
+                                        "name": "fieldName",
+                                        "type": "string",
+                                        "value": "FurnaceId",
+                                    }
+                                ],
+                            },
+                        ],
+                    }
+                ],
+            },
+        ),
+        view(
+            "rule",
+            "Furnace stopped sending",
+            "Rule",
+            {
+                "templateId": "EventTrigger",
+                "steps": [
+                    {
+                        "name": "FieldsDefaultsStep",
+                        "rows": [
+                            {
+                                "name": "EventSelector",
+                                "kind": "Event",
+                                "arguments": [_ref("EventReference", "split")],
+                            }
+                        ],
+                    },
+                    {
+                        "name": "EventDetectStep",
+                        "rows": [
+                            {
+                                "name": "NoHeartbeat",
+                                "kind": "NoHeartbeat",
+                                "arguments": [
+                                    {
+                                        "name": "duration",
+                                        "type": "timeSpan",
+                                        "value": 600000,
+                                    }
+                                ],
+                            }
+                        ],
+                    },
+                    {
+                        "name": "ActStep",
+                        "rows": [
+                            {
+                                "name": "EmailBinding",
+                                "kind": "EmailMessage",
+                                "arguments": [
+                                    {
+                                        "name": "sentTo",
+                                        "type": "array",
+                                        "values": [
+                                            {
+                                                "type": "string",
+                                                "value": "ops@contoso.com",
+                                            }
+                                        ],
+                                    },
+                                    {
+                                        "name": "headline",
+                                        "type": "array",
+                                        "values": [
+                                            {"type": "string", "value": "Furnace "},
+                                            {
+                                                "type": "complex",
+                                                "kind": "AttributeReference",
+                                                "arguments": [
+                                                    {
+                                                        "name": "entityId",
+                                                        "type": "string",
+                                                        "value": headline_attribute,
+                                                    }
+                                                ],
+                                            },
+                                            {"type": "string", "value": " stopped"},
+                                        ],
+                                    },
+                                ],
+                            }
+                        ],
+                    },
+                ],
+            },
+        ),
+    ]
+
+
+def _encode_reflex_definition(entities: list[dict[str, Any]]) -> str:
+    encoded = base64.b64encode(
+        json.dumps(encode_instances(entities), separators=(",", ":")).encode("utf-8")
+    ).decode("ascii")
+    return json.dumps(
+        {
+            "definition": {
+                "parts": [
+                    {
+                        "path": "ReflexEntities.json",
+                        "payloadType": "InlineBase64",
+                        "payload": encoded,
+                    }
+                ]
+            }
+        }
+    )
+
+
+def _encode_eventstream_definition(topology: dict[str, Any]) -> str:
+    encoded = base64.b64encode(
+        json.dumps(topology, separators=(",", ":")).encode("utf-8")
+    ).decode("ascii")
+    return json.dumps(
+        {
+            "definition": {
+                "parts": [
+                    {
+                        "path": "eventstream.json",
+                        "payloadType": "InlineBase64",
+                        "payload": encoded,
+                    }
+                ]
+            }
+        }
+    )
+
+
+def _powerbi_metric_and_query(
+    dataset_id: str = "66666666-7777-4888-8999-aaaaaaaaaaaa",
+    dimension_value: str | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    metric_def: dict[str, Any] = {
+        "name": "Revenue",
+        "type": "DatasetMetric",
+        "definition": {
+            "datasetId": dataset_id,
+            "aggregation": {"field": "Sales[Revenue]", "function": "Sum"},
+        },
+    }
+    query: dict[str, Any] = {
+        "provider": {"datasetId": dataset_id, "metric": copy.deepcopy(metric_def)},
+        "metrics": ["Revenue"],
+    }
+    if dimension_value is not None:
+        metric_def["definition"]["filter"] = {"Value": f"'{dimension_value}'"}
+        query["provider"]["metric"] = copy.deepcopy(metric_def)
+        query["filters"] = [{"in": [dimension_value]}]
+    return metric_def, query
+
+
+def _kql_create_args(entities: list[dict[str, Any]], **overrides: Any) -> Namespace:
+    values: dict[str, Any] = {
+        "path": "Operations.Workspace/Telemetry.KQLDatabase",
+        "output_format": "json",
+        "entities_json": json.dumps(entities),
+        "event_types": None,
+        "event_group_type": "Microsoft.Fabric.WorkspaceEvents",
+        "query": "FurnaceReadings | project Timestamp, FurnaceId",
+        "interval": 60,
+        "query_parameters_json": None,
+        "time_field": "Timestamp",
+        "ingestion_delay": None,
+        "snapshot": False,
+        "activator": None,
+        "dry_run": False,
+        "eventstream_stream": None,
+        "powerbi_query_json": None,
+        "metric_definition_json": None,
+        "dataset_id": None,
+        "page_id": None,
+        "visual_id": None,
+        "measure_name": None,
+        "dimension_value": None,
+        "time_axis_filter_template": None,
+    }
+    values.update(overrides)
+    return Namespace(**values)
+
+
+def _patch_kql_create(
+    monkeypatch: pytest.MonkeyPatch, *, nested: bool = False
+) -> tuple[Item, Item, dict[str, Any]]:
+    workspace = _workspace()
+    kql_database = Item(
+        "Telemetry",
+        "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+        workspace,
+        str(ItemType.KQL_DATABASE),
+    )
+    parent: Workspace | Folder = (
+        Folder("Sub", "77777777-7777-4777-8777-777777777777", workspace)
+        if nested
+        else workspace
+    )
+    target = Item(
+        "Alerts",
+        "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+        parent,
+        str(ItemType.REFLEX),
+    )
+    calls: dict[str, Any] = {"writes": 0, "creates": 0}
+    monkeypatch.setattr(monitor_create, "_resolve_source", lambda path: kql_database)
+    monkeypatch.setattr(
+        monitor_create, "_resolve_or_create_destination", lambda *a, **k: (target, True)
+    )
+
+    def create_activator(args: Namespace, item: Item) -> Item:
+        calls["creates"] += 1
+        return target
+
+    def write(
+        args: Namespace,
+        item: Item,
+        parts: list[dict[str, Any]],
+        entities: list[dict[str, Any]],
+    ) -> None:
+        calls["writes"] += 1
+        calls["entities"] = entities
+
+    monkeypatch.setattr(monitor_create, "_create_activator_item", create_activator)
+    monkeypatch.setattr(monitor_create, "_write_entities", write)
+    monkeypatch.setattr(
+        monitor_create.fab_ui,
+        "print_output_format",
+        lambda *args, **kwargs: calls.update(output=kwargs),
+    )
+    return kql_database, target, calls
+
+
+# ---------------------------------------------------------------------------
+# Real-Time Hub workspace events create
+# ---------------------------------------------------------------------------
+
+
+def test_create_realtime_hub_always_starts_and_emits_monitor_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = _workspace()
+    target = Item(
+        "Alerts",
+        "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+        workspace,
+        str(ItemType.REFLEX),
+    )
+    # Input explicitly has shouldRun: False; create must always force shouldRun: True
+    entities_json = json.dumps(_monitor_entities(should_run=False))
+    written: dict[str, Any] = {}
+    output: dict[str, Any] = {}
+    monkeypatch.setattr(monitor_create, "_resolve_source", lambda path: workspace)
+    monkeypatch.setattr(
+        monitor_create,
+        "FabAuth",
+        lambda: SimpleNamespace(get_tenant_id=lambda: "tenant-id"),
+    )
+    monkeypatch.setattr(
+        monitor_create,
+        "_resolve_or_create_destination",
+        lambda *args, **kwargs: (target, True),
+    )
+    monkeypatch.setattr(
+        monitor_create, "_create_activator_item", lambda args, item: target
+    )
+    monkeypatch.setattr(
+        monitor_create,
+        "_write_entities",
+        lambda args, item, parts, entities: written.update(
+            item=item, parts=parts, entities=entities
+        ),
+    )
+    monkeypatch.setattr(
+        monitor_create.fab_ui,
+        "print_output_format",
+        lambda *args, **kwargs: output.update(kwargs),
+    )
+    args = _kql_create_args(
+        _monitor_entities(should_run=False),
+        path="Operations.Workspace",
+        entities_json=entities_json,
+        event_types=["Microsoft.Fabric.ItemCreateSucceeded"],
+        query=None,
+        interval=None,
+        time_field=None,
+    )
+
+    monitor_create.create_monitor(args)
+
+    entities = written["entities"]
+    source = next(e for e in entities if e["type"] == "realTimeHubSource-v1")
+    source_event = next(
+        e for e in entities if monitor_create._is_source_event_entity(e)
+    )
+    rule = next(e for e in entities if monitor_create._is_rule_entity(e))
+    rule_id = rule["uniqueIdentifier"]
+    expected_monitor_path = f"{target.path}/{rule_id}"
+
+    assert source["payload"]["connection"]["workspaceId"] == workspace.id
+    assert source["payload"]["filterSettings"]["eventTypes"] == [
+        {"name": "Microsoft.Fabric.ItemCreateSucceeded"}
+    ]
+    assert rule["payload"]["definition"]["settings"]["shouldRun"] is True
+    assert output["data"]["state"] == "Running"
+    assert output["data"]["monitor_path"] == expected_monitor_path
+    assert output["data"]["source_type"] == "realTimeHubSource-v1"
+    assert output["data"]["source_id"] == source["uniqueIdentifier"]
+    assert output["data"]["source_event_id"] == source_event["uniqueIdentifier"]
+    assert output["data"]["verified"] is True
+
+
+def test_create_text_output_includes_canonical_monitor_path_and_subscribe_command(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, target, calls = _patch_kql_create(monkeypatch, nested=True)
+
+    monitor_create.create_monitor(
+        _kql_create_args(_per_object_entities(), output_format="text")
+    )
+
+    expected_path = "/Operations.Workspace/Sub.Folder/Alerts.Reflex/rule"
+    message = calls["output"]["message"]
+    assert calls["output"]["data"] is None
+    assert "Created monitor 'Furnace stopped sending'" in message
+    assert f"Monitor:   {expected_path}" in message
+    assert f"Activator: {target.path} (ID {target.id})" in message
+    assert "Source:    kqlSource-v1, every 60s, time field Timestamp" in message
+    assert "Split:     FurnaceId (object 'Furnace')" in message
+    assert "Condition: NoHeartbeat(duration=10m)" in message
+    assert "State:     Running (verified from persisted definition)" in message
+    assert f'Subscribe: fab monitor subscribe "{expected_path}"' in message
+
+
+# ---------------------------------------------------------------------------
+# KQL Database create
+# ---------------------------------------------------------------------------
+
+
+def test_create_kql_database_snapshot_and_event_time_modes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, _, calls = _patch_kql_create(monkeypatch)
+    monitor_create.create_monitor(
+        _kql_create_args(
+            _monitor_entities(),
+            query="Telemetry | project Value",
+            interval=300,
+            time_field=None,
+            snapshot=True,
+        )
+    )
+    source = next(e for e in calls["entities"] if e["type"] == "kqlSource-v1")
+    rule = next(e for e in calls["entities"] if monitor_create._is_rule_entity(e))
+    assert source["payload"]["eventhouseItem"]["itemType"] == "KustoDatabase"
+    assert source["payload"]["queryParameters"] == []
+    assert "eventTimeSettings" not in source["payload"]
+    assert rule["payload"]["definition"]["settings"]["shouldRun"] is True
+
+    # Event-time auto-generates 1-hour UTC window parameters
+    monitor_create.create_monitor(
+        _kql_create_args(
+            _monitor_entities(),
+            query="Telemetry | where Timestamp between (startTime .. endTime)",
+            interval=120,
+            time_field="Timestamp",
+            ingestion_delay=90,
+            snapshot=False,
+        )
+    )
+    source_et = next(e for e in calls["entities"] if e["type"] == "kqlSource-v1")
+    assert source_et["payload"]["query"]["queryString"].startswith(
+        "declare query_parameters(startTime:datetime, endTime:datetime);\n"
+    )
+    params = source_et["payload"]["queryParameters"]
+    assert [p["type"] for p in params] == ["DURATION_START", "DURATION_END"]
+    start_dt = datetime.fromisoformat(params[0]["value"].replace("Z", "+00:00"))
+    end_dt = datetime.fromisoformat(params[1]["value"].replace("Z", "+00:00"))
+    assert int((end_dt - start_dt).total_seconds()) == 3600
+    assert source_et["payload"]["eventTimeSettings"] == {
+        "timeFieldName": "Timestamp",
+        "ingestionDelayInSeconds": 90,
+    }
+
+
+def test_create_kql_rejects_missing_mode_and_ambiguous_declarations() -> None:
+    with pytest.raises(FabricCLIError) as exc_mode:
+        monitor_create._validate_kql_source_settings(
+            Namespace(
+                query="T | take 1",
+                interval=60,
+                time_field=None,
+                ingestion_delay=None,
+                query_parameters_json=None,
+                snapshot=False,
+            )
+        )
+    assert "Specify --time-field" in exc_mode.value.message
+
+    with pytest.raises(FabricCLIError) as exc_decl:
+        monitor_create._default_kql_time_parameters(
+            "declare query_parameters(a:datetime, b:string); T"
+        )
+    assert "exactly two datetime declarations" in exc_decl.value.message
+
+
+def test_create_rejects_eventhouse_with_actionable_blocker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = _workspace()
+    eh = Item(
+        "OpsEH",
+        "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+        workspace,
+        str(ItemType.EVENTHOUSE),
+    )
+    monkeypatch.setattr(monitor_create, "_resolve_source", lambda path: eh)
+
+    with pytest.raises(FabricCLIError) as exc:
+        monitor_create.create_monitor(_kql_create_args(_monitor_entities()))
+    assert exc.value.status_code == fab_constant.ERROR_INVALID_INPUT
+    assert "Select the KQL Database item path" in exc.value.message
+
+
+# ---------------------------------------------------------------------------
+# Eventstream create
+# ---------------------------------------------------------------------------
+
+
+def test_create_eventstream_provisions_destination_and_starts_rule(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = _workspace()
+    eventstream = Item(
+        "Events",
+        "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+        workspace,
+        str(ItemType.EVENTSTREAM),
+    )
+    activator = Item(
+        "Alerts",
+        "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+        workspace,
+        str(ItemType.REFLEX),
+    )
+    dest_id = "99999999-9999-4999-8999-999999999999"
+    source_event_id = "88888888-8888-4888-8888-888888888888"
+
+    topology_state = {
+        "sources": [],
+        "streams": [{"name": "MainStream", "type": "DefaultStream"}],
+        "operators": [],
+        "destinations": [],
+    }
+    activator_entities: list[dict[str, Any]] = []
+    written: dict[str, Any] = {}
+    output: dict[str, Any] = {}
+
+    def fake_get_def(args: Namespace, item_uri: bool = False) -> SimpleNamespace:
+        assert item_uri is True
+        if args.item_uri == "eventstreams":
+            return SimpleNamespace(text=_encode_eventstream_definition(topology_state))
+        return SimpleNamespace(text=_encode_reflex_definition(activator_entities))
+
+    def fake_update_def(
+        args: Namespace, payload: str, item_uri: bool = False
+    ) -> SimpleNamespace:
+        assert item_uri is True
+        body = json.loads(payload)
+        part = body["definition"]["parts"][0]
+        decoded = json.loads(base64.b64decode(part["payload"]).decode("utf-8"))
+        if args.item_uri == "eventstreams":
+            decoded["destinations"][-1]["id"] = dest_id
+            topology_state.clear()
+            topology_state.update(decoded)
+            activator_entities.extend(
+                [
+                    {
+                        "uniqueIdentifier": dest_id,
+                        "type": "eventstreamSource-v1",
+                        "payload": {
+                            "name": "ES Source",
+                            "metadata": {"eventstreamArtifactId": eventstream.id},
+                        },
+                    },
+                    {
+                        "uniqueIdentifier": source_event_id,
+                        "type": "timeSeriesView-v1",
+                        "payload": {
+                            "name": "ES source event",
+                            "definition": {
+                                "type": "Event",
+                                "instance": {
+                                    "templateId": "SourceEvent",
+                                    "steps": [
+                                        {
+                                            "name": "SourceEventStep",
+                                            "rows": [
+                                                {
+                                                    "name": "SourceSelector",
+                                                    "kind": "SourceReference",
+                                                    "arguments": [
+                                                        {
+                                                            "name": "entityId",
+                                                            "type": "string",
+                                                            "value": dest_id,
+                                                        }
+                                                    ],
+                                                }
+                                            ],
+                                        }
+                                    ],
+                                },
+                            },
+                        },
+                    },
+                ]
+            )
+            return SimpleNamespace(status_code=200)
+        written["entities"] = decoded
+        return SimpleNamespace(status_code=200)
+
+    monkeypatch.setattr(monitor_create, "_resolve_source", lambda path: eventstream)
+    monkeypatch.setattr(
+        monitor_create,
+        "_resolve_or_create_destination",
+        lambda *a, **k: (activator, True),
+    )
+    monkeypatch.setattr(
+        monitor_create, "_create_activator_item", lambda args, item: activator
+    )
+    monkeypatch.setattr(monitor_create.item_api, "get_item_definition", fake_get_def)
+    monkeypatch.setattr(
+        monitor_create.item_api, "update_item_definition", fake_update_def
+    )
+    monkeypatch.setattr(
+        monitor_create.fab_ui,
+        "print_output_format",
+        lambda *args, **kwargs: output.update(kwargs),
+    )
+
+    args = _kql_create_args(
+        _monitor_entities(should_run=False),
+        path="Operations.Workspace/Events.Eventstream",
+        query=None,
+        interval=None,
+        time_field=None,
+    )
+    monitor_create.create_monitor(args)
+
+    rule = next(e for e in written["entities"] if monitor_create._is_rule_entity(e))
+    assert rule["payload"]["definition"]["settings"]["shouldRun"] is True
+    assert output["data"]["state"] == "Running"
+    assert output["data"]["source_type"] == "eventstreamSource-v1"
+    assert output["data"]["source_event_id"] == source_event_id
+    assert (
+        output["data"]["monitor_path"] == f"{activator.path}/{rule['uniqueIdentifier']}"
+    )
+
+
+def test_eventstream_stream_selection_and_dry_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    topology = {
+        "sources": [],
+        "streams": [
+            {"name": "Main", "type": "DefaultStream"},
+            {"name": "Derived", "type": "DerivedStream"},
+        ],
+        "operators": [],
+        "destinations": [],
+    }
+    with pytest.raises(FabricCLIError) as exc:
+        monitor_create._select_eventstream_stream(topology, None)
+    assert "--eventstream-stream" in exc.value.message
+    assert monitor_create._select_eventstream_stream(topology, "Derived") == "Derived"
+
+    workspace = _workspace()
+    eventstream = Item(
+        "Events",
+        "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+        workspace,
+        str(ItemType.EVENTSTREAM),
+    )
+    activator = Item("Alerts", None, workspace, str(ItemType.REFLEX))
+    output: dict[str, Any] = {}
+    create_calls = 0
+
+    def _fail_create(*args: Any, **kwargs: Any) -> Item:
+        nonlocal create_calls
+        create_calls += 1
+        raise AssertionError("dry-run must not create activator")
+
+    monkeypatch.setattr(monitor_create, "_resolve_source", lambda path: eventstream)
+    monkeypatch.setattr(
+        monitor_create,
+        "_resolve_or_create_destination",
+        lambda *a, **k: (activator, True),
+    )
+    monkeypatch.setattr(monitor_create, "_create_activator_item", _fail_create)
+    monkeypatch.setattr(
+        monitor_create.item_api,
+        "get_item_definition",
+        lambda args, item_uri=False: SimpleNamespace(
+            text=_encode_eventstream_definition(topology)
+        ),
+    )
+    monkeypatch.setattr(
+        monitor_create.fab_ui,
+        "print_output_format",
+        lambda *args, **kwargs: output.update(kwargs),
+    )
+
+    monitor_create.create_monitor(
+        _kql_create_args(
+            _monitor_entities(),
+            path="Operations.Workspace/Events.Eventstream",
+            query=None,
+            interval=None,
+            time_field=None,
+            eventstream_stream="Derived",
+            dry_run=True,
+        )
+    )
+    assert create_calls == 0
+    assert output["data"]["dry_run"] is True
+    assert output["data"]["activator"]["new"] is True
+    assert output["data"]["state"] == "Running"
+
+
+# ---------------------------------------------------------------------------
+# Power BI Report create
+# ---------------------------------------------------------------------------
+
+
+def test_create_powerbi_report_validates_and_starts_rule(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = _workspace("Sales")
+    report = Item(
+        "Revenue",
+        "ffffffff-ffff-4fff-8fff-ffffffffffff",
+        workspace,
+        str(ItemType.REPORT),
+    )
+    activator = Item(
+        "RevenueAlerts",
+        "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+        workspace,
+        str(ItemType.REFLEX),
+    )
+    dataset_id = "66666666-7777-4888-8999-aaaaaaaaaaaa"
+    metric_def, pbi_query = _powerbi_metric_and_query(
+        dataset_id=dataset_id, dimension_value="North"
+    )
+    written: dict[str, Any] = {}
+    output: dict[str, Any] = {}
+
+    monkeypatch.setattr(monitor_create, "_resolve_source", lambda path: report)
+    monkeypatch.setattr(
+        monitor_create,
+        "_resolve_or_create_destination",
+        lambda *a, **k: (activator, True),
+    )
+    monkeypatch.setattr(
+        monitor_create, "_create_activator_item", lambda args, item: activator
+    )
+    monkeypatch.setattr(
+        monitor_create,
+        "_write_entities",
+        lambda args, item, parts, entities: written.update(entities=entities),
+    )
+    monkeypatch.setattr(
+        monitor_create.fab_ui,
+        "print_output_format",
+        lambda *args, **kwargs: output.update(kwargs),
+    )
+
+    monitor_create.create_monitor(
+        _kql_create_args(
+            _monitor_entities(should_run=False),
+            path="Sales.Workspace/Revenue.Report",
+            query=None,
+            time_field=None,
+            interval=300,
+            powerbi_query_json=json.dumps(pbi_query),
+            metric_definition_json=json.dumps(metric_def),
+            dataset_id=dataset_id,
+            page_id="ReportSection",
+            visual_id="visual1",
+            measure_name="Revenue",
+            dimension_value="North",
+            time_axis_filter_template="template",
+            ingestion_delay=60,
+        )
+    )
+
+    source = next(e for e in written["entities"] if e["type"] == "powerBiSource-v1")
+    rule = next(e for e in written["entities"] if monitor_create._is_rule_entity(e))
+    assert source["payload"]["datasetId"] == dataset_id
+    assert source["payload"]["dimensionValue"] == "North"
+    assert source["payload"]["eventTimeSettings"] == {
+        "timeAxisFilterTemplate": "template",
+        "ingestionDelayInSeconds": 60,
+    }
+    assert rule["payload"]["definition"]["settings"]["shouldRun"] is True
+    assert output["data"]["source_type"] == "powerBiSource-v1"
+    assert output["data"]["state"] == "Running"
+    assert (
+        output["data"]["monitor_path"] == f"{activator.path}/{rule['uniqueIdentifier']}"
+    )
+
+
+def test_powerbi_validation_names_missing_metric_fields() -> None:
+    workspace = _workspace("Sales")
+    report = Item(
+        "Revenue",
+        "ffffffff-ffff-4fff-8fff-ffffffffffff",
+        workspace,
+        str(ItemType.REPORT),
+    )
+    with pytest.raises(FabricCLIError) as exc:
+        monitor_create._validate_powerbi_source_settings(
+            Namespace(
+                powerbi_query_json="{}",
+                metric_definition_json="{}",
+                dataset_id="66666666-7777-4888-8999-aaaaaaaaaaaa",
+                page_id="p1",
+                visual_id="v1",
+                measure_name="Revenue",
+                interval=300,
+                dimension_value=None,
+                time_axis_filter_template=None,
+                ingestion_delay=None,
+            ),
+            report,
+        )
+    assert "missing required field(s)" in exc.value.message
+    assert "definition.datasetId" in exc.value.message
+
+
+# ---------------------------------------------------------------------------
+# Client-side validation, split chains, dry-run, and readback verification
+# ---------------------------------------------------------------------------
+
+
+def test_create_accepts_source_event_reached_through_split_chain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, target, calls = _patch_kql_create(monkeypatch)
+
+    monitor_create.create_monitor(_kql_create_args(_per_object_entities()))
+
+    entities = {e["uniqueIdentifier"]: e for e in calls["entities"]}
+    source_event = next(
+        e for e in calls["entities"] if monitor_create._is_source_event_entity(e)
+    )
+    assert monitor_create._has_reference(
+        entities["split"], "EventReference", source_event["uniqueIdentifier"]
+    )
+    assert not monitor_create._contains_value(calls["entities"], "$sourceEvent")
+    data = calls["output"]["data"]
+    assert data["id"] == "rule"
+    assert data["state"] == "Running"
+    assert data["monitor_path"] == f"{target.path}/rule"
+    assert data["summary"]["split"] == [
+        {"event": "Furnace events", "fields": ["FurnaceId"], "object": "Furnace"}
+    ]
+
+
+def test_create_rejects_action_binding_to_split_identity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, _, calls = _patch_kql_create(monkeypatch)
+
+    with pytest.raises(FabricCLIError) as exc:
+        monitor_create.create_monitor(
+            _kql_create_args(_per_object_entities(headline_attribute="identity"))
+        )
+
+    assert "IdentityPartAttribute" in exc.value.message
+    assert "BasicEventAttribute" in exc.value.message
+    assert calls["writes"] == 0
+    assert calls["creates"] == 0
+
+
+def test_create_rejects_rule_not_reaching_source_event() -> None:
+    entities = _monitor_entities()
+    entities[0]["payload"]["definition"]["instance"]["steps"][0]["rows"][0][
+        "arguments"
+    ][0]["arguments"][0]["value"] = "other-event"
+    with pytest.raises(FabricCLIError) as exc:
+        monitor_create._require_source_event_placeholder(entities)
+    assert "$sourceEvent" in exc.value.message
+
+
+def test_create_rejects_empty_email_sent_to(monkeypatch: pytest.MonkeyPatch) -> None:
+    entities = _per_object_entities()
+    entities[-1]["payload"]["definition"]["instance"]["steps"][2]["rows"][0][
+        "arguments"
+    ][0]["values"] = []
+    _, _, calls = _patch_kql_create(monkeypatch)
+
+    with pytest.raises(FabricCLIError) as exc:
+        monitor_create.create_monitor(_kql_create_args(entities))
+    assert "sentTo" in exc.value.message
+    assert calls["writes"] == 0
+
+
+def test_create_dry_run_writes_nothing_and_reports_summary(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, target, calls = _patch_kql_create(monkeypatch)
+
+    monitor_create.create_monitor(
+        _kql_create_args(_per_object_entities(), dry_run=True, output_format="text")
+    )
+    assert calls["creates"] == 0
+    assert calls["writes"] == 0
+    assert "Dry run: monitor 'Furnace stopped sending'" in calls["output"]["message"]
+    assert f"Monitor:   {target.path}/rule" in calls["output"]["message"]
+    assert "Subscribe:" not in calls["output"]["message"]
+
+    monitor_create.create_monitor(
+        _kql_create_args(_per_object_entities(), dry_run=True, output_format="json")
+    )
+    assert calls["output"]["data"]["dry_run"] is True
+    assert calls["output"]["data"]["activator"]["new"] is True
+    assert calls["output"]["data"]["monitor_path"] == f"{target.path}/rule"
+
+
+def test_read_back_returns_verified_or_warns(monkeypatch: pytest.MonkeyPatch) -> None:
+    workspace = _workspace()
+    activator = Item(
+        "Alerts",
+        "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+        workspace,
+        str(ItemType.REFLEX),
+    )
+    entities = monitor_create._build_workspace_event_entities(
+        _monitor_entities(),
+        workspace,
+        "tenant-id",
+        "Microsoft.Fabric.WorkspaceEvents",
+        ["Microsoft.Fabric.ItemCreateSucceeded"],
+        True,
+        set(),
+    )
+    rule_id = _monitor_entities()[0]["uniqueIdentifier"]
+    submitted = {"id": rule_id, "name": "Run pipeline on item creation"}
+
+    monkeypatch.setattr(
+        monitor_create, "_load_entities", lambda args, item: (entities, [])
+    )
+    verified = _REAL_READ_BACK(Namespace(), activator, workspace, rule_id, submitted)
+    assert verified["verified"] is True
+    assert verified["monitor_path"] == f"{activator.path}/{rule_id}"
+
+    warnings: list[str] = []
+    monkeypatch.setattr(
+        monitor_create,
+        "_load_entities",
+        lambda args, item: (_ for _ in ()).throw(
+            FabricCLIError("Export disabled", fab_constant.ERROR_FORBIDDEN)
+        ),
+    )
+    monkeypatch.setattr(
+        monitor_create.fab_ui, "print_warning", lambda msg: warnings.append(msg)
+    )
+    unverified = _REAL_READ_BACK(Namespace(), activator, workspace, rule_id, submitted)
+    assert unverified["verified"] is False
+    assert warnings and "could not be read back" in warnings[0]
+
+
+# ---------------------------------------------------------------------------
+# Polymorphic `fab monitor list`
+# ---------------------------------------------------------------------------
+
+
+def test_polymorphic_monitor_list_workspace_discovers_all_sources_with_folder_paths(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    workspace = _workspace()
+    folder = Folder("Sub", "77777777-7777-4777-8777-777777777777", workspace)
+    kql_db = Item(
+        "Telemetry",
+        "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+        workspace,
+        str(ItemType.KQL_DATABASE),
+    )
+
+    rth_entities = monitor_create._build_workspace_event_entities(
+        _monitor_entities(),
+        workspace,
+        "tenant-id",
+        "Microsoft.Fabric.WorkspaceEvents",
+        ["Microsoft.Fabric.ItemCreateSucceeded"],
+        True,
+        set(),
+    )
+    kql_entities = monitor_create._build_kql_source_entities(
+        _per_object_entities(),
+        kql_db,
+        query="T | take 1",
+        interval=60,
+        query_parameters=[],
+        time_field=None,
+        ingestion_delay=None,
+        should_run=True,
+        occupied_ids=set(),
+    )
+
+    def fake_ls_items(args: Namespace, ws_id: str) -> SimpleNamespace:
+        assert ws_id == workspace.id
+        return SimpleNamespace(
+            text=json.dumps(
+                {
+                    "value": [
+                        {
+                            "id": "act-rth-id",
+                            "type": "Reflex",
+                            "displayName": "WorkspaceAlerts",
+                        },
+                        {
+                            "id": "act-kql-id",
+                            "type": "Reflex",
+                            "displayName": "KqlAlerts",
+                            "folderId": folder.id,
+                        },
+                    ]
+                }
+            )
+        )
+
+    def fake_get_def(args: Namespace, item_uri: bool = False) -> SimpleNamespace:
+        if args.id == "act-rth-id":
+            return SimpleNamespace(text=_encode_reflex_definition(rth_entities))
+        return SimpleNamespace(text=_encode_reflex_definition(kql_entities))
+
+    monkeypatch.setattr(
+        "fabric_cli.core.fab_handle_context.get_command_context",
+        lambda path, **kwargs: workspace,
+    )
+    monkeypatch.setattr(
+        monitor_create.workspace_api, "ls_workspace_items", fake_ls_items
+    )
+    monkeypatch.setattr(monitor_create.item_api, "get_item_definition", fake_get_def)
+    monkeypatch.setattr(
+        monitor_create.fab_mem_store,
+        "get_folder",
+        lambda ws, fid: folder if fid == folder.id else None,
+    )
+
+    args = Namespace(
+        command="monitor",
+        monitor_command="list",
+        path=["Operations.Workspace"],
+        activator=None,
+        search_workspace=[],
+        output_format="json",
+    )
+    monitor_list.list_rules(args, token_checker=lambda: "tok")
+
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["status"] == "Success"
+    rows = payload["result"]["data"]
+    assert len(rows) == 2
+    by_name = {row["name"]: row for row in rows}
+    assert by_name["Run pipeline on item creation"] == {
+        "name": "Run pipeline on item creation",
+        "rule_id": "11111111-1111-4111-8111-111111111111",
+        "monitor_path": "/Operations.Workspace/WorkspaceAlerts.Reflex/11111111-1111-4111-8111-111111111111",
+        "state": "Running",
+        "source_type": "realTimeHubSource-v1",
+        "activator_path": "/Operations.Workspace/WorkspaceAlerts.Reflex",
+    }
+    assert by_name["Furnace stopped sending"] == {
+        "name": "Furnace stopped sending",
+        "rule_id": "rule",
+        "monitor_path": "/Operations.Workspace/Sub.Folder/KqlAlerts.Reflex/rule",
+        "state": "Running",
+        "source_type": "kqlSource-v1",
+        "activator_path": "/Operations.Workspace/Sub.Folder/KqlAlerts.Reflex",
+    }
+
+
+def test_polymorphic_monitor_list_source_item_filters_to_matching_source(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    workspace = _workspace()
+    kql_db = Item(
+        "Telemetry",
+        "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+        workspace,
+        str(ItemType.KQL_DATABASE),
+    )
+    other_kql = Item(
+        "OtherDb",
+        "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+        workspace,
+        str(ItemType.KQL_DATABASE),
+    )
+    matching_entities = monitor_create._build_kql_source_entities(
+        _per_object_entities(),
+        kql_db,
+        query="T | take 1",
+        interval=60,
+        query_parameters=[],
+        time_field=None,
+        ingestion_delay=None,
+        should_run=True,
+        occupied_ids=set(),
+    )
+    other_entities = monitor_create._build_kql_source_entities(
+        _monitor_entities(),
+        other_kql,
+        query="T | take 1",
+        interval=60,
+        query_parameters=[],
+        time_field=None,
+        ingestion_delay=None,
+        should_run=True,
+        occupied_ids=set(),
+    )
+
+    monkeypatch.setattr(
+        "fabric_cli.core.fab_handle_context.get_command_context",
+        lambda path, **kwargs: kql_db,
+    )
+    monkeypatch.setattr(
+        monitor_create.workspace_api,
+        "ls_workspace_items",
+        lambda args, ws_id: SimpleNamespace(
+            text=json.dumps(
+                {
+                    "value": [
+                        {"id": "act-1", "type": "Reflex", "displayName": "MatchingAct"},
+                        {"id": "act-2", "type": "Reflex", "displayName": "OtherAct"},
+                    ]
+                }
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        monitor_create.item_api,
+        "get_item_definition",
+        lambda args, item_uri=False: SimpleNamespace(
+            text=_encode_reflex_definition(
+                matching_entities if args.id == "act-1" else other_entities
+            )
+        ),
+    )
+
+    args = Namespace(
+        command="monitor",
+        monitor_command="list",
+        path=["Operations.Workspace/Telemetry.KQLDatabase"],
+        activator=None,
+        search_workspace=[],
+        output_format="json",
+    )
+    monitor_list.list_rules(args, token_checker=lambda: "tok")
+
+    payload = json.loads(capsys.readouterr().out)
+    rows = payload["result"]["data"]
+    assert len(rows) == 1
+    assert rows[0]["name"] == "Furnace stopped sending"
+    assert rows[0]["monitor_path"] == "/Operations.Workspace/MatchingAct.Reflex/rule"
+
+
+def test_polymorphic_monitor_list_rejects_unsupported_item_and_reflex_flags(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = _workspace()
+    notebook = Item("Nb", "nb-id", workspace, str(ItemType.NOTEBOOK))
+    reflex = Item("Alerts", "act-id", workspace, str(ItemType.REFLEX))
+
+    monkeypatch.setattr(
+        "fabric_cli.core.fab_handle_context.get_command_context",
+        lambda path, **kwargs: notebook,
+    )
+    with pytest.raises(FabricCLIError) as exc_nb:
+        monitor_list.list_rules(
+            Namespace(
+                command="monitor",
+                monitor_command="list",
+                path=["Operations.Workspace/Nb.Notebook"],
+                output_format="json",
+            ),
+            token_checker=lambda: "tok",
+        )
+    assert exc_nb.value.status_code == fab_constant.ERROR_UNSUPPORTED_COMMAND
+
+    monkeypatch.setattr(
+        "fabric_cli.core.fab_handle_context.get_command_context",
+        lambda path, **kwargs: reflex,
+    )
+    with pytest.raises(FabricCLIError) as exc_flags:
+        monitor_list.list_rules(
+            Namespace(
+                command="monitor",
+                monitor_command="list",
+                path=["Operations.Workspace/Alerts.Reflex"],
+                activator="Operations.Workspace/Other.Reflex",
+                search_workspace=[],
+                output_format="json",
+            ),
+            token_checker=lambda: "tok",
+        )
+    assert exc_flags.value.status_code == fab_constant.ERROR_INVALID_INPUT
+
+
+def test_polymorphic_monitor_list_eventstream_report_and_empty(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    workspace = _workspace("Sales")
+    eventstream = Item(
+        "Events",
+        "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+        workspace,
+        str(ItemType.EVENTSTREAM),
+    )
+    report = Item(
+        "Revenue",
+        "ffffffff-ffff-4fff-8fff-ffffffffffff",
+        workspace,
+        str(ItemType.REPORT),
+    )
+    es_entities = monitor_create._build_containerized_source_entities(
+        _monitor_entities(),
+        source_type="eventstreamSource-v1",
+        source_payload={"metadata": {"eventstreamArtifactId": eventstream.id}},
+        container_type="eventstreams",
+        should_run=True,
+        occupied_ids=set(),
+    )
+    dataset_id = "66666666-7777-4888-8999-aaaaaaaaaaaa"
+    metric_def, pbi_query = _powerbi_metric_and_query(dataset_id=dataset_id)
+    pbi_entities = monitor_create._build_powerbi_source_entities(
+        _monitor_entities(),
+        report,
+        query=pbi_query,
+        metric_definition=metric_def,
+        dataset_id=dataset_id,
+        page_id="p1",
+        visual_id="v1",
+        measure_name="Revenue",
+        interval=300,
+        dimension_value=None,
+        time_axis_filter_template=None,
+        ingestion_delay=None,
+        should_run=True,
+        occupied_ids=set(),
+    )
+
+    monkeypatch.setattr(
+        monitor_create.workspace_api,
+        "ls_workspace_items",
+        lambda args, ws_id: SimpleNamespace(
+            text=json.dumps(
+                {
+                    "value": [
+                        {"id": "act-es", "type": "Reflex", "displayName": "EsAct"},
+                        {"id": "act-pbi", "type": "Reflex", "displayName": "PbiAct"},
+                    ]
+                }
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        monitor_create.item_api,
+        "get_item_definition",
+        lambda args, item_uri=False: SimpleNamespace(
+            text=_encode_reflex_definition(
+                es_entities if args.id == "act-es" else pbi_entities
+            )
+        ),
+    )
+
+    # Eventstream discovery
+    monkeypatch.setattr(
+        "fabric_cli.core.fab_handle_context.get_command_context",
+        lambda path, **kwargs: eventstream,
+    )
+    monitor_list.list_rules(
+        Namespace(
+            command="monitor",
+            monitor_command="list",
+            path=["Sales.Workspace/Events.Eventstream"],
+            activator=None,
+            search_workspace=[],
+            output_format="json",
+        ),
+        token_checker=lambda: "tok",
+    )
+    es_rows = json.loads(capsys.readouterr().out)["result"]["data"]
+    assert len(es_rows) == 1
+    assert es_rows[0]["source_type"] == "eventstreamSource-v1"
+    assert es_rows[0]["activator_path"] == "/Sales.Workspace/EsAct.Reflex"
+
+    # Power BI Report discovery
+    monkeypatch.setattr(
+        "fabric_cli.core.fab_handle_context.get_command_context",
+        lambda path, **kwargs: report,
+    )
+    monitor_list.list_rules(
+        Namespace(
+            command="monitor",
+            monitor_command="list",
+            path=["Sales.Workspace/Revenue.Report"],
+            activator=None,
+            search_workspace=[],
+            output_format="json",
+        ),
+        token_checker=lambda: "tok",
+    )
+    pbi_rows = json.loads(capsys.readouterr().out)["result"]["data"]
+    assert len(pbi_rows) == 1
+    assert pbi_rows[0]["source_type"] == "powerBiSource-v1"
+    assert pbi_rows[0]["activator_path"] == "/Sales.Workspace/PbiAct.Reflex"
+
+    # Empty discovery returns [] with informative message
+    monkeypatch.setattr(
+        monitor_create.workspace_api,
+        "ls_workspace_items",
+        lambda args, ws_id: SimpleNamespace(text=json.dumps({"value": []})),
+    )
+    monitor_list.list_rules(
+        Namespace(
+            command="monitor",
+            monitor_command="list",
+            path=["Sales.Workspace/Revenue.Report"],
+            activator=None,
+            search_workspace=[],
+            output_format="json",
+        ),
+        token_checker=lambda: "tok",
+    )
+    empty_payload = json.loads(capsys.readouterr().out)
+    assert empty_payload["result"]["data"] == []
+    assert "No monitors found" in empty_payload["result"]["message"]
+
+
+def test_get_item_definition_supports_item_uri_route(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from fabric_cli.client import fab_api_item
+
+    captured_uris: list[str] = []
+
+    def fake_do_request(args: Namespace) -> SimpleNamespace:
+        captured_uris.append(args.uri)
+        return SimpleNamespace(status_code=200, text="{}")
+
+    monkeypatch.setattr(fab_api_item.fabric_api, "do_request", fake_do_request)
+
+    fab_api_item.get_item_definition(
+        Namespace(ws_id="ws-1", id="act-1", item_uri="reflexes", format=None),
+        item_uri=True,
+    )
+    fab_api_item.get_item_definition(
+        Namespace(ws_id="ws-1", id="act-1", format=None),
+    )
+
+    assert captured_uris == [
+        "workspaces/ws-1/reflexes/act-1/getDefinition",
+        "workspaces/ws-1/items/act-1/getDefinition",
+    ]

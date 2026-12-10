@@ -98,9 +98,14 @@ def get_item(
     return fabric_api.do_request(args)
 
 
-def get_item_definition(args: Namespace) -> ApiResponse:
+def get_item_definition(
+    args: Namespace, item_uri: Optional[bool] = False
+) -> ApiResponse:
     """https://learn.microsoft.com/en-us/rest/api/fabric/core/items/get-item-definition"""
-    args.uri = f"workspaces/{args.ws_id}/items/{args.id}/getDefinition"
+    if item_uri:
+        args.uri = f"workspaces/{args.ws_id}/{args.item_uri}/{args.id}/getDefinition"
+    else:
+        args.uri = f"workspaces/{args.ws_id}/items/{args.id}/getDefinition"
     if args.format:
         args.uri += f"?format={args.format}"
     args.method = "post"

@@ -51,6 +51,7 @@ class Command(Enum):
     API = "api"
 
     # MONITOR commands
+    MONITOR_CREATE = "monitor create"
     MONITOR_SUBSCRIBE = "monitor subscribe"
     MONITOR_UNSUBSCRIBE = "monitor unsubscribe"
     MONITOR_LIST = "monitor list"
