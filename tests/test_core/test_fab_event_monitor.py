@@ -594,7 +594,7 @@ def test_monitor_overlapping_consumer_lock_exits_2(tmp_path: Path) -> None:
     assert "CursorLocked" in stderr.getvalue()
 
 
-def test_cursor_commands_show_rewind_reset_success(
+def test_cursor_commands_show_rewind_reset_json_success(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     store = CursorStore(base_dir=str(tmp_path / "events"))
@@ -619,14 +619,14 @@ def test_cursor_commands_show_rewind_reset_success(
         shown = json.loads(capsys.readouterr().out)
         assert shown["status"] == "Success"
         assert shown["result"]["data"][0]["cursor"] == "c1"
-        assert shown["result"]["data"][0]["previousCursor"] == "c0"
+        assert shown["result"]["data"][0]["previous_cursor"] == "c0"
 
         # rewind
         event_cursor.rewind_cursor(base_args, cursor_store=store)
         rewound = json.loads(capsys.readouterr().out)
         assert rewound["status"] == "Success"
         assert rewound["result"]["data"][0]["cursor"] == "c0"
-        assert rewound["result"]["data"][0]["previousCursor"] is None
+        assert rewound["result"]["data"][0]["previous_cursor"] is None
 
         # reset
         event_cursor.reset_cursor(base_args, cursor_store=store)
@@ -639,3 +639,44 @@ def test_cursor_commands_show_rewind_reset_success(
         after_out = json.loads(capsys.readouterr().out)
         assert after_out["status"] == "Success"
         assert "No saved cursor found" in after_out["result"]["message"]
+
+
+def test_cursor_commands_show_rewind_reset_default_text_output_success(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = CursorStore(base_dir=str(tmp_path / "events"))
+    key = CursorKey(WS_ID, ACT_ID, RULE_ID, "text-consumer")
+    store.save_cursor(key, "c0", record_previous=False)
+    store.save_cursor(key, "c1", record_previous=True)
+
+    text_args = Namespace(
+        command="event",
+        event_command="cursor",
+        path=[RULE_PATH],
+        consumer="text-consumer",
+        output_format="text",
+    )
+
+    with patch(
+        "fabric_cli.core.fab_handle_context.get_command_context",
+        return_value=_make_reflex_item(),
+    ):
+        event_cursor.show_cursor(text_args, cursor_store=store)
+        show_text = capsys.readouterr().out
+        assert f"Workspace ID: {WS_ID}" in show_text
+        assert f"Artifact ID: {ACT_ID}" in show_text
+        assert f"Rule ID: {RULE_ID}" in show_text
+        assert "Consumer: text-consumer" in show_text
+        assert "Cursor: c1" in show_text
+        assert "Previous Cursor: c0" in show_text
+
+        event_cursor.rewind_cursor(text_args, cursor_store=store)
+        rewind_text = capsys.readouterr().out
+        assert "Cursor: c0" in rewind_text
+        assert "Previous Cursor: None" in rewind_text
+        assert "Cursor rewound" in rewind_text
+
+        event_cursor.reset_cursor(text_args, cursor_store=store)
+        reset_text = capsys.readouterr().out
+        assert "Cursor reset" in reset_text
+        assert store.get_cursor(key) is None

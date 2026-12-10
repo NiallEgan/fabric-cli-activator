@@ -11,7 +11,11 @@ from fabric_cli.client.fab_api_event import (
     EventTransportClient,
     McpEventClient,
 )
-from fabric_cli.commands.event.fab_event_cursor_store import CursorKey, CursorStore
+from fabric_cli.commands.event.fab_event_cursor_store import (
+    CursorKey,
+    CursorRecord,
+    CursorStore,
+)
 from fabric_cli.commands.event.fab_event_path import resolve_event_target
 from fabric_cli.core import fab_constant
 from fabric_cli.core.fab_exceptions import FabricCLIError
@@ -60,6 +64,19 @@ def _resolve_target_for_cursor(
     return key, target.display_path
 
 
+def _format_cursor_output(record: CursorRecord) -> dict[str, Optional[str]]:
+    """Return snake_case cursor fields required by `show_key_value_list=True`."""
+    return {
+        "workspace_id": record.workspace_id,
+        "artifact_id": record.artifact_id,
+        "rule_id": record.rule_id,
+        "consumer": record.consumer,
+        "cursor": record.cursor,
+        "previous_cursor": record.previous_cursor,
+        "updated_at": record.updated_at,
+    }
+
+
 def show_cursor(
     args: Namespace,
     *,
@@ -79,7 +96,7 @@ def show_cursor(
 
     fab_ui.print_output_format(
         args,
-        data=record.to_dict(),
+        data=_format_cursor_output(record),
         show_key_value_list=True,
     )
 
@@ -97,7 +114,7 @@ def rewind_cursor(
     fab_ui.print_output_format(
         args,
         message=f"Cursor rewound for '{display_path}' (consumer '{key.consumer}')",
-        data=record.to_dict(),
+        data=_format_cursor_output(record),
         show_key_value_list=True,
     )
 
