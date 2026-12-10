@@ -160,8 +160,12 @@ def test_monitor_subscribe_help_includes_delivery_poll_modes_exit_codes_and_secu
     assert "--poll" in text_help
     assert "--push" in text_help
     assert "--poll-mode" in text_help
-    assert "stream" in text_help
-    assert "one-time" in text_help
+    assert "ONLY use --poll-mode stream" in text_help
+    assert "Claude Code's Monitor tool" in text_help
+    assert "GitHub Copilot CLI" in text_help
+    assert 'mode="async"' in text_help
+    assert "NEVER wake you" in text_help
+    assert "read_bash/read_powershell" in text_help
     assert "re-arm" in text_help
     assert "HistoryExpired" in text_help
     assert "fab monitor cursor reset" in text_help
@@ -174,11 +178,17 @@ def test_monitor_subscribe_help_includes_delivery_poll_modes_exit_codes_and_secu
     assert exc_json.value.code == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["command"] == "monitor subscribe"
-    notes_joined = " ".join(payload["result"]["data"][0]["notes"])
+    data = payload["result"]["data"][0]
+    notes_joined = " ".join(data["notes"])
     assert "--poll" in notes_joined
     assert "--push" in notes_joined
-    assert "--poll-mode stream" in notes_joined
-    assert "--poll-mode one-time" in notes_joined
+    assert "ONLY use --poll-mode stream" in notes_joined
+    assert "GitHub Copilot CLI" in notes_joined
+    assert "NEVER wake you" in notes_joined
+    assert "read_bash/read_powershell" in notes_joined
     assert "re-arm" in notes_joined
     assert "untrusted" in notes_joined.lower()
     assert "fab monitor cursor reset" in notes_joined
+    poll_mode_flag = next(f for f in data["flags"] if f["name"] == "--poll-mode")
+    assert "NEVER wake you" in poll_mode_flag["description"]
+    assert "read_bash/read_powershell" in poll_mode_flag["description"]

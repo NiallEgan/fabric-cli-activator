@@ -33,15 +33,19 @@ _SUBSCRIBE_EPILOG = (
     "Delivery: "
     "Use --poll (default) to poll Fabric Activator rule activation events; "
     "--push is reserved for future webhook-based delivery and is not yet implemented. "
-    "Poll modes: "
-    "Use --poll-mode stream (default) for agents/tools that support continuous streaming monitors; "
+    "Modes: "
+    "ONLY use --poll-mode stream (default) if your host has a dedicated streaming stdout monitor tool "
+    "(e.g. Claude Code's Monitor tool) that pushes each stdout line into chat while the process stays running; "
     "each activation event is written as one compact NDJSON line to stdout and flushed immediately, "
     "staying silent on empty polls. "
-    "Use --poll-mode one-time for agents without native monitor support: start in an attached "
-    "async/background shell; it persists the initial baseline cursor if none exists, waits indefinitely "
-    "until a non-empty batch arrives, flushes NDJSON to stdout, persists the updated cursor, and exits 0. "
-    "After handling the batch, immediately re-arm by running `fab monitor subscribe --poll --poll-mode one-time <path>` "
-    "with the same --consumer so no events are missed or duplicated. "
+    "If your host uses async/background shell tools that only notify you when a process exits "
+    '(e.g. GitHub Copilot CLI bash/powershell with mode="async"), you MUST pass --poll --poll-mode one-time - '
+    "--poll-mode stream never exits and will NEVER wake you. "
+    "In one-time mode, it persists the initial baseline cursor if none exists, waits indefinitely until a "
+    "non-empty batch arrives, flushes NDJSON to stdout, persists the updated cursor, and exits 0. "
+    "Do not call read_bash/read_powershell in a polling loop; let the command wait in the background until "
+    "exit 0 notifies you, then read stdout, handle the batch, and immediately re-arm by running "
+    "`fab monitor subscribe --poll --poll-mode one-time <path>` with the same --consumer so no events are missed or duplicated. "
     "Exit codes: "
     "0 = success (events emitted in one-time mode); "
     "2 = terminal error (invalid/missing ruleId path, --push not implemented, 403/404, cursor lock conflict, "
@@ -55,7 +59,8 @@ _SUBSCRIBE_EPILOG = (
 _SUBSCRIBE_NOTES = [
     "Path must target a specific rule: <workspace>.Workspace/[<folder>.Folder/]<activator>.Reflex/<ruleId-or-name>. Omitting /<ruleId> or targeting a non-.Reflex item fails with exit code 2.",
     "Delivery flags: --poll (default) polls Fabric Activator; --push is reserved for future webhook delivery and currently exits with code 2. --poll-mode cannot be combined with --push.",
-    "Poll mode selection: use --poll-mode stream (default) for agents with native Monitor support; use --poll-mode one-time in an attached async/background shell for agents without Monitor support (waits indefinitely until events arrive), and immediately re-arm with the same --consumer after each exit 0.",
+    "Modes - stream: ONLY use --poll-mode stream (default) if your host has a dedicated streaming stdout monitor tool (e.g. Claude Code's Monitor tool) that pushes each stdout line into chat while the process stays running.",
+    'Modes - one-time: If your host uses async/background shell tools that only notify you when a process exits (e.g. GitHub Copilot CLI bash/powershell with mode="async"), you MUST pass --poll --poll-mode one-time - --poll-mode stream never exits and will NEVER wake you. Do not call read_bash/read_powershell in a polling loop; let the command wait in the background until exit 0 notifies you, then read stdout, handle the batch, and immediately re-arm with the same --consumer.',
     "Output contract: stdout emits strictly compact NDJSON (one JSON object per line, flushed immediately, silent on empty polls); all logs, retries, and errors go to stderr.",
     "Exit codes: 0 = success, 2 = terminal error (invalid path, --push not implemented, 403/404, cursor lock conflict, HistoryExpired -32026), 4 = silent auth failed (run `fab auth login`), 130 = interrupted.",
     "Cursor persistence: stored under ~/.config/fab/events/cursors.json keyed by (workspaceId, artifactId, ruleId, consumer). HistoryExpired (-32026) never auto-resets the saved cursor; run `fab monitor cursor reset <path>` explicitly.",
@@ -73,12 +78,12 @@ def register_parser(subparsers: _SubParsersAction) -> None:
 
     # Subcommand: `monitor subscribe`
     subscribe_examples = [
-        "# stream Activator rule events continuously as NDJSON (default --poll --poll-mode stream)",
-        "$ monitor subscribe MyWs.Workspace/MyAct.Reflex/11111111-2222-3333-4444-555555555555\n",
-        "# wait for the next batch in an attached async shell (nested folder path)",
+        '# wait for the next batch in an async/background shell (required for GitHub Copilot CLI mode="async")',
         "$ monitor subscribe MyWs.Workspace/Sub.Folder/MyAct.Reflex/HighCpuRule --poll --poll-mode one-time\n",
+        "# stream continuously ONLY when your host has a dedicated streaming stdout Monitor tool (e.g. Claude Code Monitor)",
+        "$ monitor subscribe MyWs.Workspace/MyAct.Reflex/11111111-2222-3333-4444-555555555555 --poll --poll-mode stream\n",
         "# replay from a UTC timestamp using a named consumer and custom batch size",
-        "$ monitor subscribe MyWs.Workspace/MyAct.Reflex/11111111-2222-3333-4444-555555555555 --consumer triage-agent --start-from 2026-01-15T10:00:00Z --max-events 25",
+        "$ monitor subscribe MyWs.Workspace/MyAct.Reflex/11111111-2222-3333-4444-555555555555 --poll --poll-mode one-time --consumer triage-agent --start-from 2026-01-15T10:00:00Z --max-events 25",
     ]
 
     subscribe_parser = monitor_subparsers.add_parser(
@@ -116,7 +121,13 @@ def register_parser(subparsers: _SubParsersAction) -> None:
         choices=["stream", "one-time"],
         default=None,
         metavar="{stream,one-time}",
-        help="Polling mode: 'stream' (default) runs continuously; 'one-time' exits 0 after the first non-empty batch.",
+        help=(
+            "Polling mode. ONLY use 'stream' (default) with a dedicated streaming stdout monitor tool "
+            "(e.g. Claude Code's Monitor tool) that pushes lines while running. For async/background shell "
+            'tools that notify only on process exit (e.g. GitHub Copilot CLI bash/powershell mode="async"), '
+            "you MUST pass '--poll --poll-mode one-time' ('stream' never exits and will NEVER wake you); "
+            "do not poll with read_bash/read_powershell - wait for exit 0, handle stdout, then re-arm with the same --consumer."
+        ),
     )
     setattr(poll_mode_action, "fab_help", {"default": "stream"})
     max_events_action = subscribe_parser.add_argument(
