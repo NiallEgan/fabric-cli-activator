@@ -537,6 +537,7 @@ def test_monitor_create_and_list_help_text_and_json_success(
     create_text = " ".join(capsys.readouterr().out.split())
     assert "$sourceEvent" in create_text
     assert "--for" in create_text
+    assert "decreases|increases|changes by" in create_text
     assert "--dry-run" in create_text
     assert "monitor_path" in create_text
     assert "shouldRun: true" in create_text

@@ -2307,6 +2307,16 @@ def test_shorthand_create_kql_and_workspace_event_rules(
         (
             {
                 "entities_json": None,
+                "rule_name": "R",
+                "when": "engagement_time_sec decreases by 20%",
+                "on_each_event": False,
+                "sustained_for": "20m",
+            },
+            "Cannot combine --for with a trend --when condition",
+        ),
+        (
+            {
+                "entities_json": None,
                 "rule_name": None,
                 "when": "Cpu > 80",
                 "on_each_event": False,
@@ -2483,3 +2493,144 @@ def test_shorthand_create_with_for_dry_run_succeeds_cleanly(
     message = calls["output"]["message"]
     assert "Dry run: monitor 'Sustained Angry Ratio'" in message
     assert "SustainedPeriodOption(period=20m)" in message
+
+
+def test_shorthand_create_trend_percentage_and_absolute_conditions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, target, calls = _patch_kql_create(monkeypatch)
+    # Percentage decrease trend
+    monitor_create.create_monitor(
+        _kql_create_args(
+            [],
+            entities_json=None,
+            rule_name="Engagement Drop",
+            when="engagement_time_sec decreases by 20%",
+            on_each_event=False,
+            notify_emails=["ops@contoso.com"],
+        )
+    )
+    decoded_pct = monitor_create.decode_instances(calls["entities"])
+    rule_pct = next(e for e in decoded_pct if monitor_create._is_rule_entity(e))
+    steps_pct = rule_pct["payload"]["definition"]["instance"]["steps"]
+    assert steps_pct[1]["rows"] == [
+        {
+            "name": "NumberTrends",
+            "kind": "NumberTrendsBy",
+            "arguments": [
+                {"name": "op", "type": "string", "value": "DecreasesByAtLeast"},
+                {"name": "offset", "type": "number", "value": 20},
+                {"name": "inPercent", "type": "boolean", "value": True},
+            ],
+        },
+        {
+            "name": "OccurrenceOption",
+            "kind": "EachTime",
+            "arguments": [],
+        },
+    ]
+    email_pct = {a["name"]: a for a in steps_pct[2]["rows"][0]["arguments"]}
+    assert email_pct["headline"]["values"] == [
+        {
+            "type": "string",
+            "value": "Engagement Drop (engagement_time_sec decreases by 20%)",
+        }
+    ]
+    assert email_pct["optionalMessage"]["values"] == [
+        {
+            "type": "string",
+            "value": "Rule 'Engagement Drop' triggered because engagement_time_sec decreases by 20%.",
+        }
+    ]
+    assert calls["output"]["data"]["monitor_path"] == f"{target.path}/Engagement Drop"
+    assert (
+        "NumberTrendsBy(op=DecreasesByAtLeast, offset=20, inPercent=True)"
+        in calls["output"]["data"]["summary"]["condition"]
+    )
+
+    # Absolute increase trend
+    monitor_create.create_monitor(
+        _kql_create_args(
+            [],
+            entities_json=None,
+            rule_name="Latency Spike",
+            when="latency_ms increases by 10",
+            on_each_event=False,
+            notify_emails=["ops@contoso.com"],
+        )
+    )
+    decoded_abs = monitor_create.decode_instances(calls["entities"])
+    rule_abs = next(e for e in decoded_abs if monitor_create._is_rule_entity(e))
+    assert rule_abs["payload"]["definition"]["instance"]["steps"][1]["rows"] == [
+        {
+            "name": "NumberTrends",
+            "kind": "NumberTrendsBy",
+            "arguments": [
+                {"name": "op", "type": "string", "value": "IncreasesByAtLeast"},
+                {"name": "offset", "type": "number", "value": 10},
+                {"name": "inPercent", "type": "boolean", "value": False},
+            ],
+        },
+        {
+            "name": "OccurrenceOption",
+            "kind": "EachTime",
+            "arguments": [],
+        },
+    ]
+
+    # Case-insensitive changes by float percent
+    monitor_create.create_monitor(
+        _kql_create_args(
+            [],
+            entities_json=None,
+            rule_name="Score Swing",
+            when="score CHANGES BY 2.5%",
+            on_each_event=False,
+            notify_emails=["ops@contoso.com"],
+        )
+    )
+    decoded_chg = monitor_create.decode_instances(calls["entities"])
+    rule_chg = next(e for e in decoded_chg if monitor_create._is_rule_entity(e))
+    assert rule_chg["payload"]["definition"]["instance"]["steps"][1]["rows"][0] == {
+        "name": "NumberTrends",
+        "kind": "NumberTrendsBy",
+        "arguments": [
+            {"name": "op", "type": "string", "value": "ChangesByAtLeast"},
+            {"name": "offset", "type": "number", "value": 2.5},
+            {"name": "inPercent", "type": "boolean", "value": True},
+        ],
+    }
+
+
+def test_parse_when_condition_trend_default_field_and_validation() -> None:
+    workspace = _workspace("Sales")
+    report = Item(
+        "OrderMetricsReport",
+        "dce85b69-53be-460f-83e3-02a2c5d985ec",
+        workspace,
+        str(ItemType.REPORT),
+    )
+    parsed = monitor_create._parse_when_condition(
+        "decreases by 15%",
+        source=report,
+        default_field="Total Revenue",
+    )
+    assert parsed.field_name == "Total Revenue"
+    assert parsed.kind == "trend"
+    assert parsed.activator_op == "DecreasesByAtLeast"
+    assert parsed.value == 15
+    assert parsed.in_percent is True
+    assert parsed.display_text == "Total Revenue decreases by 15%"
+
+    for bad_offset in (
+        "metric decreases by 0%",
+        "metric increases by -5",
+        "metric changes by 0",
+    ):
+        with pytest.raises(FabricCLIError) as exc:
+            monitor_create._parse_when_condition(bad_offset, source=report)
+        assert "positive number greater than 0" in exc.value.message
+
+    with pytest.raises(FabricCLIError) as exc_missing_field:
+        monitor_create._parse_when_condition("decreases by 10%", source=workspace)
+    assert "must include a field name" in exc_missing_field.value.message

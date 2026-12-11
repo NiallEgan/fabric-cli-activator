@@ -113,9 +113,10 @@ _CREATE_EPILOG = (
     "Eventstreams (.Eventstream with optional --eventstream-stream), and Power BI Reports (.Report with "
     "--visual-id, --measure-name, and --interval — auto-deriving datasetId, pageId, query, and "
     "metricDefinition from the report's PBIR definition when --powerbi-query is omitted). "
-    "Define the rule either with high-level shorthand flags (--name plus --when '<op> <value>' or "
-    "'<field> <op> <value>', optionally with --for <duration> for a sustained condition, "
-    "or --on-each-event; --notify defaults to the signed-in user's email) "
+    "Define the rule either with high-level shorthand flags (--name plus --when '<op> <value>', "
+    "'<field> <op> <value>', or '[<field>] decreases|increases|changes by <N>[%]', optionally with "
+    "--for <duration> for sustained threshold conditions, or --on-each-event; --notify defaults to "
+    "the signed-in user's email) "
     "or with an advanced inline <entities-json> array reaching '$sourceEvent' directly or through a "
     "SplitEvent/attribute chain. Create validates entity references and action bindings locally, "
     "always creates the rule in started/running mode (shouldRun: true), reads the persisted definition "
@@ -125,7 +126,7 @@ _CREATE_EPILOG = (
 
 _CREATE_NOTES = [
     "Always creates the monitor rule in started/running mode (shouldRun: true).",
-    "Shorthand rule syntax (recommended): omit <entities-json> and pass --name with --when '<op> <value>' (or '<field> <op> <value>' for <, <=, >, >=, ==, !=), optionally with --for <duration> (e.g. 30s, 20m, 1h30m, 2d, or PT20M) to require the condition to remain true for a sustained period, or --on-each-event. --notify defaults to the signed-in user's email; override text with --subject, --headline, and --message.",
+    "Shorthand rule syntax (recommended): omit <entities-json> and pass --name with --when '<op> <value>' (or '<field> <op> <value>' for <, <=, >, >=, ==, !=, optionally with --for <duration> e.g. 30s, 20m, 1h30m, 2d, or PT20M for a sustained threshold), --when '[<field>] decreases|increases|changes by <N>[%]' for trend detection, or --on-each-event. --notify defaults to the signed-in user's email; override text with --subject, --headline, and --message.",
     "Supported sources: <workspace>.Workspace (Real-Time Hub workspace events via --event-type), .KQLDatabase (--query, --interval, and --time-field or --snapshot), .Eventstream (optional --eventstream-stream), and .Report (--visual-id, --measure-name, --interval; auto-derives datasetId, pageId, query, and metricDefinition from PBIR definition, or extracts metricDefinition/datasetId from --powerbi-query when supplied).",
     "Advanced entity syntax: pass an inline <entities-json> array of downstream Rule, view, and action entities reaching '$sourceEvent' directly or through a SplitEvent/attribute chain (cannot be combined with --name/--when/--on-each-event).",
     "Validates entity references, parentObject links, EmailMessage recipients, and split-identity action bindings locally before writing.",
@@ -181,8 +182,9 @@ def _add_shorthand_rule_arguments(parser) -> None:
     parser.add_argument(
         "--when",
         help=(
-            "Numeric threshold condition: '<op> <value>' (uses --measure-name for .Report) "
-            "or '<field> <op> <value>' with <, <=, >, >=, ==, !=."
+            "Numeric threshold or trend condition: '<op> <value>' (uses --measure-name for .Report), "
+            "'<field> <op> <value>' (<, <=, >, >=, ==, !=), or "
+            "'[<field>] decreases|increases|changes by <N>' (with optional trailing percent sign)."
         ),
     )
     parser.add_argument(
@@ -190,8 +192,9 @@ def _add_shorthand_rule_arguments(parser) -> None:
         dest="sustained_for",
         metavar="<duration>",
         help=(
-            "Require the --when condition to remain true for a sustained duration "
-            "before triggering (e.g. '30s', '5m', '20m', '1h', '1h30m', '2d', or 'PT20M')."
+            "Require a threshold --when condition to remain true for a sustained duration "
+            "before triggering (e.g. '30s', '5m', '20m', '1h', '1h30m', '2d', or 'PT20M'; "
+            "cannot be combined with trend conditions)."
         ),
     )
     parser.add_argument(
@@ -277,6 +280,8 @@ def register_parser(subparsers: _SubParsersAction) -> None:
         '$ monitor create Sales.Workspace/OrderMetricsReport.Report --visual-id pbiActivatorRevenueVisual --measure-name "Total Revenue" --name "Total Revenue Drops Below 100" --when "< 100" --interval 3600\n',
         "# create a KQL Database sustained threshold monitor with shorthand flags",
         '$ monitor create Operations.Workspace/Telemetry.KQLDatabase --query "Telemetry | project Timestamp, CpuPercent" --interval 300 --time-field Timestamp --name "High CPU" --when "CpuPercent > 80" --for 20m\n',
+        "# create an Eventstream trend-detection monitor (percentage drop)",
+        '$ monitor create Operations.Workspace/Events.Eventstream --name "Engagement Drop" --when "engagement_time_sec decreases by 20%"\n',
         "# create a Real-Time Hub workspace event monitor firing on every event",
         '$ monitor create Operations.Workspace --event-type Microsoft.Fabric.ItemCreateSucceeded --name "Item Created" --on-each-event\n',
         "# advanced: supply an inline <entities-json> array for custom split/action graphs",

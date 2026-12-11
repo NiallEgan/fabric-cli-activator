@@ -9,6 +9,7 @@ import json
 import re
 import uuid
 from argparse import Namespace
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterator
 
@@ -40,6 +41,11 @@ _PBIR_VISUAL_PATH_RE = re.compile(
 _WHEN_CONDITION_RE = re.compile(
     r"^(?P<field>.*?)\s*(?P<op><=|>=|==|!=|<|>)\s*(?P<value>[+-]?(?:\d+(?:\.\d+)?|\.\d+))$"
 )
+_WHEN_TREND_RE = re.compile(
+    r"^(?:(?P<field>.+?)\s+)?(?P<verb>decreases|increases|changes)\s+by\s+"
+    r"(?P<value>[+-]?(?:\d+(?:\.\d+)?|\.\d+))\s*(?P<percent>%?)$",
+    re.IGNORECASE,
+)
 _HUMAN_DURATION_RE = re.compile(
     r"^(?:(?P<d>\d+)d)?\s*(?:(?P<h>\d+)h)?\s*(?:(?P<m>\d+)m)?\s*(?:(?P<s>\d+)s)?$",
     re.IGNORECASE,
@@ -56,6 +62,23 @@ _WHEN_OPERATOR_MAP: dict[str, str] = {
     "==": "IsEqualTo",
     "!=": "IsNotEqualTo",
 }
+_WHEN_TREND_OPERATOR_MAP: dict[str, str] = {
+    "decreases": "DecreasesByAtLeast",
+    "increases": "IncreasesByAtLeast",
+    "changes": "ChangesByAtLeast",
+}
+
+
+@dataclass(frozen=True)
+class _ParsedWhenCondition:
+    field_name: str
+    kind: str
+    activator_op: str
+    value: int | float
+    in_percent: bool
+    display_text: str
+
+
 _SOURCE_EVENT_PLACEHOLDER = "$sourceEvent"
 _REALTIME_HUB_SOURCE_TYPE = "realTimeHubSource-v1"
 _SOURCE_EVENT_TEMPLATE = "SourceEvent"
@@ -1940,6 +1963,12 @@ def _validate_rule_input_mode(args: Namespace) -> None:
             "--name is required when creating a monitor with --when or --on-each-event."
         )
     if sustained_for is not None:
+        if isinstance(when_expr, str) and _WHEN_TREND_RE.match(when_expr.strip()):
+            raise _invalid_input(
+                "Cannot combine --for with a trend --when condition "
+                "('decreases by', 'increases by', 'changes by'); "
+                "--for is only supported with threshold comparisons (<, <=, >, >=, ==, !=)."
+            )
         _parse_sustained_duration_ms(sustained_for)
 
 
@@ -1979,16 +2008,55 @@ def _parse_when_condition(
     *,
     source: FabricElement,
     default_field: str | None = None,
-) -> tuple[str, str, int | float]:
+) -> _ParsedWhenCondition:
     if not isinstance(raw, str) or not raw.strip():
         raise _invalid_input(
-            "--when must be a numeric threshold expression such as '< 100' or 'CpuPercent > 80'."
+            "--when must be a numeric threshold or trend expression such as "
+            "'< 100', 'CpuPercent > 80', or 'engagement_time_sec decreases by 20%'."
         )
-    match = _WHEN_CONDITION_RE.match(raw.strip())
+    text = raw.strip()
+    trend_match = _WHEN_TREND_RE.match(text)
+    if trend_match:
+        raw_field = (trend_match.group("field") or "").strip()
+        if any(ch in raw_field for ch in "<>=!"):
+            raise _invalid_input(
+                f"Invalid --when expression '{raw}'. Field name cannot contain comparison operators."
+            )
+        field_name = raw_field or (
+            default_field.strip() if isinstance(default_field, str) else ""
+        )
+        if not field_name:
+            source_label = (
+                source.item_type.value if isinstance(source, Item) else "Workspace"
+            )
+            raise _invalid_input(
+                f"--when must include a field name for {source_label} monitors "
+                "(for example, --when 'engagement_time_sec decreases by 20%')."
+            )
+        verb = trend_match.group("verb").lower()
+        raw_value = trend_match.group("value")
+        offset: int | float = float(raw_value) if "." in raw_value else int(raw_value)
+        if offset <= 0:
+            raise _invalid_input(
+                f"Invalid --when trend offset '{raw_value}'. Trend offset must be a positive number greater than 0."
+            )
+        in_percent = bool(trend_match.group("percent"))
+        suffix = "%" if in_percent else ""
+        return _ParsedWhenCondition(
+            field_name=field_name,
+            kind="trend",
+            activator_op=_WHEN_TREND_OPERATOR_MAP[verb],
+            value=offset,
+            in_percent=in_percent,
+            display_text=f"{field_name} {verb} by {offset}{suffix}",
+        )
+
+    match = _WHEN_CONDITION_RE.match(text)
     if not match:
         raise _invalid_input(
-            f"Invalid --when expression '{raw}'. Expected '<op> <number>' or "
-            "'<field> <op> <number>' using one of: <, <=, >, >=, ==, !=."
+            f"Invalid --when expression '{raw}'. Expected '<op> <number>', "
+            "'<field> <op> <number>' (<, <=, >, >=, ==, !=), or "
+            "'[<field>] decreases|increases|changes by <number>[%]'."
         )
     raw_field = match.group("field").strip()
     if any(ch in raw_field for ch in "<>=!"):
@@ -2009,7 +2077,14 @@ def _parse_when_condition(
     op = match.group("op")
     raw_value = match.group("value")
     threshold: int | float = float(raw_value) if "." in raw_value else int(raw_value)
-    return field_name, op, threshold
+    return _ParsedWhenCondition(
+        field_name=field_name,
+        kind="threshold",
+        activator_op=_WHEN_OPERATOR_MAP[op],
+        value=threshold,
+        in_percent=False,
+        display_text=f"{field_name} {op} {threshold}",
+    )
 
 
 def _resolve_notify_recipients(args: Namespace) -> list[str]:
@@ -2201,22 +2276,28 @@ def _build_shorthand_entities(
         and isinstance(powerbi_settings.get("measure_name"), str)
         else None
     )
-    field_name, op, threshold = _parse_when_condition(
+    condition = _parse_when_condition(
         str(args.when),
         source=source,
         default_field=default_field,
     )
+    field_name = condition.field_name
     raw_for = getattr(args, "sustained_for", None)
     sustained_ms: int | None = None
     sustained_label: str | None = None
     if raw_for is not None:
+        if condition.kind == "trend":
+            raise _invalid_input(
+                "Cannot combine --for with a trend --when condition "
+                "('decreases by', 'increases by', 'changes by'); "
+                "--for is only supported with threshold comparisons (<, <=, >, >=, ==, !=)."
+            )
         sustained_ms = _parse_sustained_duration_ms(raw_for)
         sustained_label = str(raw_for).strip()
-    activator_op = _WHEN_OPERATOR_MAP[op]
     condition_text = (
-        f"{field_name} {op} {threshold} for {sustained_label}"
+        f"{condition.display_text} for {sustained_label}"
         if sustained_label is not None
-        else f"{field_name} {op} {threshold}"
+        else condition.display_text
     )
     subject = (
         subject_override.strip()
@@ -2232,6 +2313,46 @@ def _build_shorthand_entities(
         message_override.strip()
         if isinstance(message_override, str)
         else f"Rule '{rule_name}' triggered because {condition_text}."
+    )
+    condition_row: dict[str, Any] = (
+        {
+            "name": "NumberTrends",
+            "kind": "NumberTrendsBy",
+            "arguments": [
+                {
+                    "name": "op",
+                    "type": "string",
+                    "value": condition.activator_op,
+                },
+                {
+                    "name": "offset",
+                    "type": "number",
+                    "value": condition.value,
+                },
+                {
+                    "name": "inPercent",
+                    "type": "boolean",
+                    "value": condition.in_percent,
+                },
+            ],
+        }
+        if condition.kind == "trend"
+        else {
+            "name": "NumberValueCondition",
+            "kind": "NumberValueCondition",
+            "arguments": [
+                {
+                    "name": "op",
+                    "type": "string",
+                    "value": condition.activator_op,
+                },
+                {
+                    "name": "threshold",
+                    "type": "number",
+                    "value": condition.value,
+                },
+            ],
+        }
     )
     occurrence_row: dict[str, Any] = (
         {
@@ -2384,22 +2505,7 @@ def _build_shorthand_entities(
                                 "name": "ScalarDetectStep",
                                 "id": str(uuid.uuid4()),
                                 "rows": [
-                                    {
-                                        "name": "NumberValueCondition",
-                                        "kind": "NumberValueCondition",
-                                        "arguments": [
-                                            {
-                                                "name": "op",
-                                                "type": "string",
-                                                "value": activator_op,
-                                            },
-                                            {
-                                                "name": "threshold",
-                                                "type": "number",
-                                                "value": threshold,
-                                            },
-                                        ],
-                                    },
+                                    condition_row,
                                     occurrence_row,
                                 ],
                             },
