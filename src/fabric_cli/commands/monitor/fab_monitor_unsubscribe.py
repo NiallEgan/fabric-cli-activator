@@ -94,6 +94,7 @@ def _resolve_target_for_unsubscribe(
             args.path,
             _get_client,
             command=Command.MONITOR_UNSUBSCRIBE,
+            provision_business_event=False,
         )
     except EventAuthError as exc:
         raise FabricCLIError(exc.message, fab_constant.ERROR_UNAUTHORIZED) from exc
@@ -103,12 +104,7 @@ def _resolve_target_for_unsubscribe(
         if owned_client is not None:
             owned_client.close()
 
-    key = CursorKey(
-        workspace_id=target.workspace_id,
-        artifact_id=target.artifact_id,
-        rule_id=target.rule_id,
-        consumer=consumer,
-    )
+    key = target.cursor_key(consumer)
     return key, target.display_path
 
 

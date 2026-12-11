@@ -25,6 +25,7 @@ from fabric_cli.core.fab_context import Context
 from fabric_cli.core.fab_types import VirtualItemType, VirtualWorkspaceItemType
 from fabric_cli.core.hiearchy.fab_folder import Folder
 from fabric_cli.core.hiearchy.fab_hiearchy import (
+    BusinessEventCursor,
     FabricElement,
     Item,
     OneLakeItem,
@@ -51,7 +52,7 @@ def exec_command(args: Namespace, context: FabricElement) -> None:
         _rm_virtual_ws_item(context, args, force_delete)
     elif isinstance(context, OneLakeItem):
         rm_onelake.shortcut_file_or_folder(context, args, force_delete)
-    elif isinstance(context, ReflexCursor):
+    elif isinstance(context, (ReflexCursor, BusinessEventCursor)):
         rm_reflex_cursor.exec(context, args, force_delete)
     elif isinstance(context, Folder):
         rm_folder.exec(context, args, force_delete)

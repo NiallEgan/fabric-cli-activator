@@ -17,8 +17,8 @@ _monitor_module_path = "fabric_cli.commands.monitor.fab_monitor"
 commands = {
     "Commands": {
         "create": "Create a Fabric Activator monitor rule for a supported source (starts running immediately).",
-        "subscribe": "Subscribe to Fabric Activator rule activation events as NDJSON.",
-        "unsubscribe": "Stop a local poller and remove the persisted cursor for an Activator rule.",
+        "subscribe": "Subscribe to Fabric Activator rule or Business Event (.EventSchemaSet) activation events as NDJSON.",
+        "unsubscribe": "Stop a local poller and remove the persisted cursor for an Activator rule or Business Event.",
         "list": "List monitor rules for an Activator (.Reflex), workspace, or source item.",
     },
 }
@@ -69,7 +69,7 @@ _SUBSCRIBE_NOTES = [
     'Standard invocation: Run bare `fab monitor subscribe "<path>"`. Omit --poll, --poll-mode, --start-from, and --no-cursor for standard continuous monitoring - the defaults already use --poll --poll-mode one-time, start from now, and persist the local cursor automatically so nothing is missed between turns.',
     'Continuous monitoring (re-subscribe rule): When the user wants ongoing/continuous monitoring on async/background shell hosts (e.g. GitHub Copilot CLI bash/powershell with mode="async"), ALWAYS immediately re-run the same bare `fab monitor subscribe "<path>"` in a background async shell right after handling each alert batch (do not use --no-cursor, do not stop after the first firing, and do not poll with read_bash/read_powershell).',
     "Streaming mode (advanced): ONLY pass --poll-mode stream if your host has a dedicated streaming stdout monitor tool (e.g. Claude Code's Monitor tool) that pushes each stdout line into chat while the process stays running; `--poll-mode stream` never exits and will NEVER wake async/background shell hosts.",
-    "Path must target a specific rule: <workspace>.Workspace/[<folder>.Folder/]<item>.Reflex/<ruleId-or-name>. Omitting /<ruleId> or targeting a non-.Reflex item fails with exit code 2.",
+    "Path must target a specific Activator rule (<workspace>.Workspace/[<folder>.Folder/]<item>.Reflex/<ruleId-or-name>) or Business Event (<workspace>.Workspace/[<folder>.Folder/]<item>.EventSchemaSet/<eventTypeName>). For Business Events, subscribe automatically provisions or reuses a started pass-through rule in the workspace's managed Activator (_FabEventSubscriptions.Reflex, or --activator <path>.Reflex) — no manual `fab monitor create` step is needed.",
     "Delivery & optional advanced flags: --poll (default) polls Fabric; --push is reserved for future webhook delivery and currently exits with code 2 (--poll-mode cannot be combined with --push). --start-from (historical replay) and --no-cursor (ephemeral one-off check) are optional advanced flags.",
     "Output contract: stdout emits strictly compact NDJSON (one normalized JSON object per line with rule, timestamp, action, and data; pass --raw to emit verbatim server columns), flushed immediately and silent on empty polls; all logs, retries, and errors go to stderr.",
     "Exit codes: 0 = success, 2 = terminal error (invalid path, --push not implemented, 403/404, cursor lock conflict, HistoryExpired -32026), 4 = silent auth failed (run `fab auth login`), 130 = interrupted.",
@@ -99,7 +99,7 @@ _UNSUBSCRIBE_EPILOG = (
 _UNSUBSCRIBE_NOTES = [
     "Pausing vs. unsubscribing: Ctrl+C or stopping a shell preserves the saved local cursor so you can resume with zero gaps. `fab monitor unsubscribe` performs full teardown: cleanly stops any running local poller for the rule/consumer without emitting a false event on stdout, removes the saved local cursor from ~/.config/fab/monitor/<workspaceId>/<artifactId>/<ruleId>/<consumer>.json, and cleans up stale poller/stop metadata.",
     "Idempotent: succeeds with exit code 0 even if no local poller is running and no saved cursor exists.",
-    "Path must target a specific rule: <workspace>.Workspace/[<folder>.Folder/]<item>.Reflex/<ruleId-or-name> (supports relative paths via `fab cd`).",
+    "Path must target a specific Activator rule (<workspace>.Workspace/[<folder>.Folder/]<item>.Reflex/<ruleId-or-name>) or Business Event (<workspace>.Workspace/[<folder>.Folder/]<item>.EventSchemaSet/<eventTypeName>) (supports relative paths via `fab cd`).",
     "Delivery modes: --poll (default) tears down local polling state; --push is reserved for future webhook-based push unsubscribe and exits with code 2 ([NotSupported]).",
     "Output format: supports default text output and --json / --output_format json.",
 ]
@@ -329,6 +329,8 @@ def register_parser(subparsers: _SubParsersAction) -> None:
     subscribe_examples = [
         "# standard continuous monitoring in an async/background shell (omit --poll/--poll-mode/--start-from/--no-cursor; re-run the same command after each batch)",
         '$ monitor subscribe "MyWs.Workspace/Sub.Folder/MyAlerts.Reflex/HighCpuRule"\n',
+        "# one-step Business Event subscription on an .EventSchemaSet (auto-creates/reuses a managed pass-through Activator rule)",
+        '$ monitor subscribe "MyWs.Workspace/Orders.EventSchemaSet/OrderDelayed"\n',
         "# advanced: stream continuously ONLY when your host has a dedicated streaming stdout Monitor tool (e.g. Claude Code Monitor)",
         '$ monitor subscribe "MyWs.Workspace/MyAlerts.Reflex/11111111-2222-3333-4444-555555555555" --poll-mode stream\n',
         "# advanced: historical replay from a UTC timestamp with a named consumer",
@@ -337,8 +339,8 @@ def register_parser(subparsers: _SubParsersAction) -> None:
 
     subscribe_parser = monitor_subparsers.add_parser(
         "subscribe",
-        help="Subscribe to Activator rule activation events as NDJSON",
-        description="Subscribe to Microsoft Fabric Activator rule activation events and emit compact NDJSON to stdout.",
+        help="Subscribe to Activator rule or Business Event activation events as NDJSON",
+        description="Subscribe to Microsoft Fabric Activator rule or Event Schema Set (.EventSchemaSet) Business Event activation events and emit compact NDJSON to stdout.",
         epilog=_SUBSCRIBE_EPILOG,
         fab_examples=subscribe_examples,
         fab_learnmore=["_"],
@@ -347,7 +349,13 @@ def register_parser(subparsers: _SubParsersAction) -> None:
     subscribe_parser.add_argument(
         "path",
         nargs="+",
-        help="Path to the Activator rule (<workspace>.Workspace/[<folder>.Folder/]<activator>.Reflex/<ruleId-or-name>)",
+        help="Path to the Activator rule (<workspace>.Workspace/[<folder>.Folder/]<activator>.Reflex/<ruleId-or-name>) or Business Event (<workspace>.Workspace/[<folder>.Folder/]<item>.EventSchemaSet/<eventTypeName>)",
+    )
+    subscribe_parser.add_argument(
+        "--activator",
+        type=fabric_path,
+        default=None,
+        help="Optional Activator (.Reflex) item path to host the managed pass-through rule when subscribing to an .EventSchemaSet Business Event (defaults to _FabEventSubscriptions.Reflex in the source workspace).",
     )
     delivery_group = subscribe_parser.add_mutually_exclusive_group()
     delivery_group.add_argument(
@@ -429,13 +437,15 @@ def register_parser(subparsers: _SubParsersAction) -> None:
     unsubscribe_examples = [
         "# unsubscribe the default consumer (stops active local poller if running and deletes saved cursor)",
         '$ monitor unsubscribe "MyWs.Workspace/MyAlerts.Reflex/HighCpuRule"\n',
+        "# unsubscribe from a Business Event on an .EventSchemaSet",
+        '$ monitor unsubscribe "MyWs.Workspace/Orders.EventSchemaSet/OrderDelayed"\n',
         "# unsubscribe a named consumer in a nested folder with JSON output",
         '$ monitor unsubscribe "MyWs.Workspace/Sub.Folder/MyAlerts.Reflex/11111111-2222-3333-4444-555555555555" --consumer triage-agent --json',
     ]
     unsubscribe_parser = monitor_subparsers.add_parser(
         "unsubscribe",
-        help="Stop a local poller and remove the persisted cursor for an Activator rule",
-        description="Unsubscribe from a Microsoft Fabric Activator rule by stopping any running local poller and deleting its persisted cursor.",
+        help="Stop a local poller and remove the persisted cursor for an Activator rule or Business Event",
+        description="Unsubscribe from a Microsoft Fabric Activator rule or Business Event by stopping any running local poller and deleting its persisted cursor.",
         epilog=_UNSUBSCRIBE_EPILOG,
         fab_examples=unsubscribe_examples,
         fab_learnmore=["_"],
@@ -444,7 +454,7 @@ def register_parser(subparsers: _SubParsersAction) -> None:
     unsubscribe_parser.add_argument(
         "path",
         nargs="+",
-        help="Path to the Activator rule (<workspace>.Workspace/[<folder>.Folder/]<activator>.Reflex/<ruleId-or-name>)",
+        help="Path to the Activator rule (<workspace>.Workspace/[<folder>.Folder/]<activator>.Reflex/<ruleId-or-name>) or Business Event (<workspace>.Workspace/[<folder>.Folder/]<item>.EventSchemaSet/<eventTypeName>)",
     )
     unsubscribe_parser.add_argument(
         "--consumer",

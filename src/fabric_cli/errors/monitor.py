@@ -13,10 +13,18 @@ class MonitorErrors:
         )
 
     @staticmethod
+    def missing_business_event_name(path: str) -> str:
+        return (
+            f"Missing Business Event name in path '{path}'. "
+            "Expected '<workspace>.Workspace/[<folder>.Folder/]<item>.EventSchemaSet/<eventTypeName>'"
+        )
+
+    @staticmethod
     def invalid_monitor_path(path: str) -> str:
         return (
             f"Invalid monitor path '{path}'. "
-            "Expected '<workspace>.Workspace/[<folder>.Folder/]<activator>.Reflex/<ruleId-or-name>'"
+            "Expected '<workspace>.Workspace/[<folder>.Folder/]<activator>.Reflex/<ruleId-or-name>' "
+            "or '<workspace>.Workspace/[<folder>.Folder/]<item>.EventSchemaSet/<eventTypeName>'"
         )
 
     @staticmethod
@@ -38,8 +46,15 @@ class MonitorErrors:
     @staticmethod
     def unsupported_item_type(item_type: str) -> str:
         return (
-            f"Monitor commands are only supported for Activator (.Reflex) items, "
-            f"got '.{item_type}'"
+            f"Monitor commands are only supported for Activator (.Reflex) or "
+            f"Event Schema Set (.EventSchemaSet) items, got '.{item_type}'"
+        )
+
+    @staticmethod
+    def activator_only_for_business_events() -> str:
+        return (
+            "'--activator' on 'monitor subscribe' is only supported when subscribing "
+            "to an Event Schema Set (.EventSchemaSet) Business Event"
         )
 
     @staticmethod
@@ -116,6 +131,21 @@ class MonitorErrors:
         return (
             f"Rule name '{rule_name}' is ambiguous (matches rule IDs: {ids_text}). "
             "Specify the rule GUID explicitly in the path"
+        )
+
+    @staticmethod
+    def business_event_not_found(event_ref: str, item_path: str) -> str:
+        return (
+            f"Business Event '{event_ref}' (category 'BusinessEventType') "
+            f"was not found in '{item_path}'"
+        )
+
+    @staticmethod
+    def business_event_name_ambiguous(event_ref: str, matching_names: list[str]) -> str:
+        names_text = ", ".join(matching_names)
+        return (
+            f"Business Event name '{event_ref}' is ambiguous "
+            f"(matches: {names_text}). Specify the exact event type name"
         )
 
     @staticmethod

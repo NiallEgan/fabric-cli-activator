@@ -4,7 +4,7 @@
 """Filesystem `set` handler for local `.Reflex` rule consumer cursors."""
 
 from argparse import Namespace
-from typing import Optional
+from typing import Optional, Union
 
 from fabric_cli.commands.monitor.fab_monitor_cursor_store import (
     CursorRecord,
@@ -13,13 +13,15 @@ from fabric_cli.commands.monitor.fab_monitor_cursor_store import (
 )
 from fabric_cli.core import fab_constant
 from fabric_cli.core.fab_exceptions import FabricCLIError
-from fabric_cli.core.hiearchy.fab_hiearchy import ReflexCursor
+from fabric_cli.core.hiearchy.fab_hiearchy import BusinessEventCursor, ReflexCursor
 from fabric_cli.errors import ErrorMessages
 from fabric_cli.utils import fab_ui as utils_ui
 
+LocalMonitorCursor = Union[ReflexCursor, BusinessEventCursor]
+
 
 def exec(
-    cursor: ReflexCursor,
+    cursor: LocalMonitorCursor,
     args: Namespace,
     *,
     cursor_store: Optional[CursorStore] = None,
@@ -42,15 +44,15 @@ def exec(
 
     store = cursor_store if cursor_store is not None else CursorStore()
     if value == "previous":
-        record = store.rewind_cursor(cursor.cursor_key, cursor.rule.path)
+        record = store.rewind_cursor(cursor.cursor_key, cursor.target_path)
         message = (
-            f"Local cursor rewound for '{cursor.rule.path}' "
+            f"Local cursor rewound for '{cursor.target_path}' "
             f"(consumer '{cursor.consumer}', stored locally on this machine)"
         )
     else:
         record = store.set_cursor(cursor.cursor_key, value)
         message = (
-            f"Local cursor updated for '{cursor.rule.path}' "
+            f"Local cursor updated for '{cursor.target_path}' "
             f"(consumer '{cursor.consumer}', stored locally on this machine)"
         )
 

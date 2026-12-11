@@ -234,16 +234,40 @@ def test_ls_reflex_rules_rule_hidden_cursors_and_saved_consumers_success(
         lambda ws_id, art_id, *, client=None: rules,
     )
 
-    # 1) fab ls on .Reflex item lists sorted rules
+    # 1) fab ls on .Reflex item lists sorted rules (plain stays crisp; -l adds state + monitor_path)
     reflex.check_command_support(Command.FS_LS)
+    ls_plain_args = Namespace(
+        command="ls", long=False, all=False, query=None, output_format="json"
+    )
+    fs_ls.exec_command(ls_plain_args, reflex)
+    plain_payload = json.loads(capsys.readouterr().out)
+    assert plain_payload["result"]["data"] == [
+        {"name": "HighCpuRule"},
+        {"name": "LowDiskRule"},
+    ]
+
+    monkeypatch.setattr(
+        "fabric_cli.commands.fs.ls.fab_fs_ls_reflex._load_rule_states_by_id",
+        lambda item: {RULE_ID.lower(): "Running", RULE_ID_2.lower(): "Stopped"},
+    )
     ls_json_args = Namespace(
         command="ls", long=True, all=False, query=None, output_format="json"
     )
     fs_ls.exec_command(ls_json_args, reflex)
     payload = json.loads(capsys.readouterr().out)
     assert payload["result"]["data"] == [
-        {"name": "HighCpuRule", "id": RULE_ID},
-        {"name": "LowDiskRule", "id": RULE_ID_2},
+        {
+            "name": "HighCpuRule",
+            "id": RULE_ID,
+            "state": "Running",
+            "monitor_path": "/MyWs.Workspace/MyAct.Reflex/HighCpuRule",
+        },
+        {
+            "name": "LowDiskRule",
+            "id": RULE_ID_2,
+            "state": "Stopped",
+            "monitor_path": "/MyWs.Workspace/MyAct.Reflex/LowDiskRule",
+        },
     ]
 
     # 2) fab ls on rule without -a omits .cursors; fab ls -a reveals .cursors

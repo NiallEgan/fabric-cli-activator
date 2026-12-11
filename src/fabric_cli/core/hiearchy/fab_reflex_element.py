@@ -203,6 +203,10 @@ class ReflexCursor(FabricElement):
         return f"{self.rule.path_id}/.cursors/{self._consumer}"
 
     @property
+    def target_path(self) -> str:
+        return self.rule.path
+
+    @property
     def cursor_key(self) -> CursorKey:
         return CursorKey(
             workspace_id=self.workspace.id,

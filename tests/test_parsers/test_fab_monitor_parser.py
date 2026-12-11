@@ -316,6 +316,24 @@ def test_monitor_group_help_and_unsubscribe_help_text_and_json_success(
     )
 
 
+def test_monitor_subscribe_parser_activator_flag_for_business_events_success(
+    parser: CustomArgumentParser,
+) -> None:
+    args = parser.parse_args(
+        [
+            "monitor",
+            "subscribe",
+            "MyWs.Workspace/Orders.EventSchemaSet/OrderDelayed",
+            "--activator",
+            "MyWs.Workspace/CustomAct.Reflex",
+        ]
+    )
+    assert args.command == "monitor"
+    assert args.monitor_command == "subscribe"
+    assert args.path == ["MyWs.Workspace/Orders.EventSchemaSet/OrderDelayed"]
+    assert args.activator == "MyWs.Workspace/CustomAct.Reflex"
+
+
 def test_trigger_command_group_and_deferred_monitor_verbs_not_registered(
     parser: CustomArgumentParser,
 ) -> None:

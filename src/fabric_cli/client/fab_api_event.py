@@ -51,6 +51,7 @@ class RuleInfo:
 
     rule_id: str
     name: str
+    state: Optional[str] = None
 
 
 class EventClientError(Exception):
@@ -720,7 +721,15 @@ class McpEventClient(EventTransportClient):
                 entry.get("id") or entry.get("ruleId") or entry.get("uniqueIdentifier")
             )
             name = entry.get("name") or entry.get("displayName") or ""
+            raw_state = entry.get("state") or entry.get("status")
+            state: Optional[str] = None
+            if isinstance(raw_state, str) and raw_state.strip():
+                state = raw_state.strip()
+            elif isinstance(entry.get("shouldRun"), bool):
+                state = "Running" if entry["shouldRun"] else "Stopped"
+            elif isinstance(entry.get("isRunning"), bool):
+                state = "Running" if entry["isRunning"] else "Stopped"
             if isinstance(rule_id, str) and rule_id:
-                rules.append(RuleInfo(rule_id=rule_id, name=str(name)))
+                rules.append(RuleInfo(rule_id=rule_id, name=str(name), state=state))
 
         return rules

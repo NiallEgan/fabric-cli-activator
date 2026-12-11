@@ -281,7 +281,13 @@ def run_subscribe(
         return owned_client
 
     try:
-        target: ResolvedMonitorTarget = resolve_monitor_target(args.path, _get_client)
+        target: ResolvedMonitorTarget = resolve_monitor_target(
+            args.path,
+            _get_client,
+            activator_path=getattr(args, "activator", None),
+            args=args,
+            provision_business_event=True,
+        )
     except EventAuthError as exc:
         _write_stderr(f"[{exc.error_code}] {exc.message}", err)
         return fab_constant.EXIT_CODE_AUTHORIZATION_REQUIRED
@@ -301,12 +307,7 @@ def run_subscribe(
         return fab_constant.EXIT_CODE_CANCELLED_OR_MISUSE_BUILTINS
 
     store = cursor_store if cursor_store is not None else CursorStore()
-    cursor_key = CursorKey(
-        workspace_id=target.workspace_id,
-        artifact_id=target.artifact_id,
-        rule_id=target.rule_id,
-        consumer=consumer,
-    )
+    cursor_key = target.cursor_key(consumer)
 
     active_client = _get_client()
     lock_ctx = nullcontext() if no_cursor else store.consumer_lock(cursor_key)

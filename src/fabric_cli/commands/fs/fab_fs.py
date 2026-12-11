@@ -36,6 +36,7 @@ from fabric_cli.core.fab_decorators import handle_exceptions, set_command_contex
 from fabric_cli.core.fab_exceptions import FabricCLIError
 from fabric_cli.core.hiearchy.fab_element import FabricElement
 from fabric_cli.core.hiearchy.fab_hiearchy import (
+    BusinessEventCursor,
     Item,
     LocalPath,
     OneLakeItem,
@@ -245,6 +246,7 @@ def extract_from_to_paths(
                     or isinstance(context, Item)
                     or isinstance(context, LocalPath)
                     or isinstance(context, ReflexCursor)
+                    or isinstance(context, BusinessEventCursor)
                     for context in (from_context, to_context)
                 ) or (
                     isinstance(from_context, Workspace)

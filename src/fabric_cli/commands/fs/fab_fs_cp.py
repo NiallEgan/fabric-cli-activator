@@ -14,6 +14,7 @@ from fabric_cli.core import fab_handle_context as handle_context
 from fabric_cli.core.fab_exceptions import FabricCLIError
 from fabric_cli.core.hiearchy.fab_folder import Folder
 from fabric_cli.core.hiearchy.fab_hiearchy import (
+    BusinessEventCursor,
     FabricElement,
     Item,
     LocalPath,
@@ -62,17 +63,21 @@ def exec_command(
     elif isinstance(from_context, OneLakeItem) and isinstance(to_context, LocalPath):
         cp_onelake.copy_onelake_2_local(from_context, to_context, args)
 
-    # Local Reflex cursor to Local file
-    elif isinstance(from_context, ReflexCursor) and isinstance(to_context, LocalPath):
+    # Local monitor cursor to Local file
+    elif isinstance(from_context, (ReflexCursor, BusinessEventCursor)) and isinstance(
+        to_context, LocalPath
+    ):
         cp_reflex_cursor.copy_cursor_to_local(from_context, to_context, args)
 
-    # Local file to Local Reflex cursor
-    elif isinstance(from_context, LocalPath) and isinstance(to_context, ReflexCursor):
+    # Local file to Local monitor cursor
+    elif isinstance(from_context, LocalPath) and isinstance(
+        to_context, (ReflexCursor, BusinessEventCursor)
+    ):
         cp_reflex_cursor.copy_local_to_cursor(from_context, to_context, args)
 
-    # Local Reflex cursor to Local Reflex cursor
-    elif isinstance(from_context, ReflexCursor) and isinstance(
-        to_context, ReflexCursor
+    # Local monitor cursor to Local monitor cursor
+    elif isinstance(from_context, (ReflexCursor, BusinessEventCursor)) and isinstance(
+        to_context, (ReflexCursor, BusinessEventCursor)
     ):
         cp_reflex_cursor.copy_cursor_to_cursor(from_context, to_context, args)
 

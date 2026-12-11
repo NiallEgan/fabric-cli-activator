@@ -49,11 +49,19 @@ commands:
           - eventstream
           - report
       subscribe:
+        supported_elements:
+          - reflex_rule
+          - business_event
         supported_items:
           - reflex
+          - event_schema_set
       unsubscribe:
+        supported_elements:
+          - reflex_rule
+          - business_event
         supported_items:
           - reflex
+          - event_schema_set
       list:
         supported_elements:
           - workspace
@@ -123,6 +131,8 @@ commands:
           - onelake
           - reflex_rule
           - reflex_cursors_container
+          - business_event
+          - business_event_cursors_container
         supported_items:
           - lakehouse
           - spark_job_definition
@@ -131,6 +141,7 @@ commands:
           - mirrored_database
           - semantic_model
           - reflex
+          - event_schema_set
           - capacity
           - domain
           - spark_pool
@@ -150,6 +161,7 @@ commands:
           - onelake # TODO only shortcuts
           - folder
           - reflex_cursor
+          - business_event_cursor
         supported_items:
           - spark_pool
           - capacity
@@ -221,6 +233,7 @@ commands:
           - onelake
           - local_path
           - reflex_cursor
+          - business_event_cursor
         supported_items: # same as export
           - deployment_plan
           - report
@@ -274,6 +287,10 @@ commands:
           - onelake
           - reflex_rule
           - reflex_cursors_container
+          - business_event
+          - business_event_cursors_container
+        supported_items:
+          - event_schema_set
       exists:
         supported_elements:
           - workspace
@@ -282,7 +299,10 @@ commands:
           - folder
           - reflex_rule
           - reflex_cursor
+          - business_event
+          - business_event_cursor
         supported_items:
+          - event_schema_set
           - spark_pool
           - capacity
           - managed_identity
@@ -380,7 +400,10 @@ commands:
           - onelake 
           - folder
           - reflex_cursor
+          - business_event
+          - business_event_cursor
         supported_items:
+          - event_schema_set
           - sparkpool
           - capacity
           - managed_private_endpoint
@@ -411,6 +434,7 @@ commands:
           - onelake # TODO only shortcuts
           - folder
           - reflex_cursor
+          - business_event_cursor
         supported_items:
           - sparkpool
           - capacity

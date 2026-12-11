@@ -7,8 +7,12 @@ from argparse import Namespace
 from typing import Optional
 
 from fabric_cli.client.fab_api_event import EventTransportClient
+from fabric_cli.commands.monitor import fab_monitor_create as monitor_create
 from fabric_cli.commands.monitor.fab_monitor_cursor_store import CursorStore
-from fabric_cli.commands.monitor.fab_monitor_path import list_reflex_rules
+from fabric_cli.commands.monitor.fab_monitor_path import (
+    format_monitor_path,
+    list_reflex_rules,
+)
 from fabric_cli.core import fab_constant, fab_state_config
 from fabric_cli.core.hiearchy.fab_hiearchy import (
     Item,
@@ -17,6 +21,30 @@ from fabric_cli.core.hiearchy.fab_hiearchy import (
 )
 from fabric_cli.utils import fab_cmd_ls_utils as utils_ls
 from fabric_cli.utils import fab_ui as utils_ui
+
+
+def _load_rule_states_by_id(item: Item) -> dict[str, str]:
+    """Best-effort lookup of rule Running/Stopped states from Reflex definition."""
+    try:
+        entities, _ = monitor_create._load_entities(Namespace(), item)
+    except Exception:
+        return {}
+
+    states: dict[str, str] = {}
+    for entity in entities:
+        if not isinstance(entity, dict) or not monitor_create._is_rule_entity(entity):
+            continue
+        rule_id = entity.get("uniqueIdentifier")
+        if not isinstance(rule_id, str) or not rule_id:
+            continue
+        settings = monitor_create._entity_definition(entity).get("settings")
+        state = (
+            "Running"
+            if isinstance(settings, dict) and settings.get("shouldRun")
+            else "Stopped"
+        )
+        states[rule_id.lower()] = state
+    return states
 
 
 def list_rules(
@@ -29,10 +57,37 @@ def list_rules(
     show_details = bool(getattr(args, "long", False))
     rules = list_reflex_rules(item.workspace.id, item.id, client=client)
 
-    rows = utils_ls.sort_elements(
-        [{"name": r.name or r.rule_id, "id": r.rule_id} for r in rules]
-    )
-    columns = ["name", "id"] if show_details else ["name"]
+    if show_details:
+        sibling_names = [r.name for r in rules]
+        needs_state_lookup = any(r.state is None for r in rules)
+        states_by_id = _load_rule_states_by_id(item) if needs_state_lookup else {}
+
+        rows = utils_ls.sort_elements(
+            [
+                {
+                    "name": r.name or r.rule_id,
+                    "id": r.rule_id,
+                    "state": (
+                        r.state
+                        if r.state is not None
+                        else states_by_id.get(r.rule_id.lower(), "Unknown")
+                    ),
+                    "monitor_path": format_monitor_path(
+                        item.path,
+                        r.name,
+                        r.rule_id,
+                        sibling_rule_names=sibling_names,
+                    ),
+                }
+                for r in rules
+            ]
+        )
+        columns = ["name", "id", "state", "monitor_path"]
+    else:
+        rows = utils_ls.sort_elements(
+            [{"name": r.name or r.rule_id, "id": r.rule_id} for r in rules]
+        )
+        columns = ["name"]
 
     utils_ls.format_and_print_output(
         data=rows,

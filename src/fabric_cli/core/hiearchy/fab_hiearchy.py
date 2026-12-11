@@ -3,6 +3,11 @@
 
 
 from fabric_cli.core.hiearchy.fab_base_item import _BaseItem
+from fabric_cli.core.hiearchy.fab_business_event_element import (
+    BusinessEventCursor,
+    BusinessEventCursorsContainer,
+    EventSchemaSetBusinessEvent,
+)
 from fabric_cli.core.hiearchy.fab_element import FabricElement
 from fabric_cli.core.hiearchy.fab_folder import Folder
 from fabric_cli.core.hiearchy.fab_item import Item

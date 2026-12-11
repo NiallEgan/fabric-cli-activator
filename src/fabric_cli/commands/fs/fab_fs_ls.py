@@ -1,6 +1,9 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT License.
 
+from fabric_cli.commands.fs.ls import (
+    fab_fs_ls_business_event as ls_business_event,
+)
 from fabric_cli.commands.fs.ls import fab_fs_ls_capacity as ls_capacity
 from fabric_cli.commands.fs.ls import fab_fs_ls_connection as ls_connection
 from fabric_cli.commands.fs.ls import fab_fs_ls_domain as ls_domain
@@ -25,6 +28,8 @@ from fabric_cli.core.fab_types import (
 )
 from fabric_cli.core.hiearchy.fab_folder import Folder
 from fabric_cli.core.hiearchy.fab_hiearchy import (
+    BusinessEventCursorsContainer,
+    EventSchemaSetBusinessEvent,
     FabricElement,
     Item,
     OneLakeItem,
@@ -50,12 +55,18 @@ def exec_command(args, context: FabricElement):
     elif isinstance(context, Item):
         if context.item_type == ItemType.REFLEX:
             ls_reflex.list_rules(context, args)
+        elif context.item_type == ItemType.EVENT_SCHEMA_SET:
+            ls_business_event.list_events(context, args)
         else:
             ls_onelake.list_item_folders(context, args)
     elif isinstance(context, ReflexRule):
         ls_reflex.list_rule_children(context, args)
     elif isinstance(context, ReflexCursorsContainer):
         ls_reflex.list_cursors(context, args)
+    elif isinstance(context, EventSchemaSetBusinessEvent):
+        ls_business_event.list_business_event_children(context, args)
+    elif isinstance(context, BusinessEventCursorsContainer):
+        ls_business_event.list_cursors(context, args)
     elif isinstance(context, OneLakeItem):
         ls_onelake.list_onelake(context, args)
     elif isinstance(context, VirtualItemContainer):

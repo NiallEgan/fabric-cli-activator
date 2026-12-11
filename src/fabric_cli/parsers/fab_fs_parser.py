@@ -31,9 +31,13 @@ def register_ls_parser(subparsers: _SubParsersAction) -> None:
         fab_aliases=ls_aliases,
         fab_learnmore=["_"],
         fab_notes=[
-            "For Activator (.Reflex) items, `ls <ws>.Workspace/<item>.Reflex` lists monitorable rules, "
-            "`ls -a <ws>.Workspace/<item>.Reflex/<rule>` reveals the hidden local `.cursors` directory, and "
+            "For Activator (.Reflex) items, `ls <ws>.Workspace/<item>.Reflex` lists monitorable rules "
+            "(`ls -l` includes rule id, state, and canonical monitor_path), "
+            "`ls -a .../<rule>` reveals the hidden local `.cursors` directory, and "
             "`ls .../<rule>/.cursors` lists saved local consumer cursors (local to this machine and consumer; never written remotely to Fabric).",
+            "For Event Schema Set (.EventSchemaSet) items, `ls <ws>.Workspace/<item>.EventSchemaSet` lists Business Events "
+            "(`category == 'BusinessEventType'`), `ls -l` includes category and fully_qualified_id, and "
+            "`ls -a .../<eventTypeName>` reveals local `.cursors`.",
         ],
     )
     ls_parser.add_argument(
@@ -145,7 +149,7 @@ def register_rm_parser(subparsers: _SubParsersAction) -> None:
         fab_aliases=rm_aliases,
         fab_learnmore=["_"],
         fab_notes=[
-            "For Activator (.Reflex) local cursors (`.../<rule>/.cursor` or `.../<rule>/.cursors/<consumer>`), "
+            "For Activator (.Reflex) and Business Event (.EventSchemaSet) local cursors (`.../<target>/.cursor` or `.../<target>/.cursors/<consumer>`), "
             "`rm ... -f` idempotently deletes only the local cursor file on this machine (never modifies Fabric).",
         ],
     )
@@ -225,8 +229,8 @@ def register_cp_parser(subparsers: _SubParsersAction) -> None:
         fab_learnmore=["_"],
         fab_notes=[
             "Quote complete source and destination paths containing spaces.",
-            "For Activator (.Reflex) local cursors (`.../<rule>/.cursor` or `.../<rule>/.cursors/<consumer>`), "
-            "`cp` copies cursor JSON to/from a local filesystem path (local to this machine and consumer; never written remotely to Fabric).",
+            "For Activator (.Reflex) and Business Event (.EventSchemaSet) local cursors (`.../<target>/.cursor` or `.../<target>/.cursors/<consumer>`), "
+            "`cp` copies cursor JSON to/from a local filesystem path or between consumers (local to this machine; never written remotely to Fabric).",
         ],
     )
 
@@ -273,8 +277,10 @@ def register_exists_parser(subparsers: _SubParsersAction) -> None:
         fab_examples=exists_examples,
         fab_learnmore=["_"],
         fab_notes=[
-            "For Activator (.Reflex) local cursors (`.../<rule>/.cursor` or `.../<rule>/.cursors/<consumer>`), "
-            "`exists` checks whether a saved local cursor exists on this machine for that rule and consumer.",
+            "For Event Schema Set (.EventSchemaSet) Business Events (`.../<item>.EventSchemaSet/<eventTypeName>`), "
+            "`exists` checks whether that Business Event exists in the schema set.",
+            "For Activator (.Reflex) and Business Event (.EventSchemaSet) local cursors (`.../<target>/.cursor` or `.../<target>/.cursors/<consumer>`), "
+            "`exists` checks whether a saved local cursor exists on this machine for that target and consumer.",
         ],
     )
     exists_parser.add_argument("path", nargs="+", type=str, help="Directory path")
@@ -430,7 +436,9 @@ def register_get_parser(subparsers: _SubParsersAction) -> None:
         fab_examples=get_examples,
         fab_learnmore=get_learnmore,
         fab_notes=[
-            "For Activator (.Reflex) local cursors (`.../<rule>/.cursor` or `.../<rule>/.cursors/<consumer>`), "
+            "For Event Schema Set (.EventSchemaSet) Business Events (`.../<item>.EventSchemaSet/<eventTypeName>`), "
+            "`get` returns event metadata (name, category, fully_qualified_id, schema_set_id, workspace_id) and its Avro schema.",
+            "For Activator (.Reflex) and Business Event (.EventSchemaSet) local cursors (`.../<target>/.cursor` or `.../<target>/.cursors/<consumer>`), "
             "`get` reads the local cursor record on this machine (never stored remotely in Fabric).",
         ],
     )
@@ -583,7 +591,7 @@ def register_set_parser(subparsers: _SubParsersAction) -> None:
         fab_examples=set_examples,
         fab_learnmore=["_"],
         fab_notes=[
-            "For Activator (.Reflex) local cursors (`.../<rule>/.cursor` or `.../<rule>/.cursors/<consumer>`), "
+            "For Activator (.Reflex) and Business Event (.EventSchemaSet) local cursors (`.../<target>/.cursor` or `.../<target>/.cursors/<consumer>`), "
             "`set ... -q cursor -i <value>` updates the local cursor on this machine (use `-i previous` to rewind; never written remotely to Fabric).",
         ],
     )

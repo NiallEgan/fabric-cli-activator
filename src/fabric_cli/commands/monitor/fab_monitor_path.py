@@ -4,6 +4,7 @@
 """Filespace path parsing and resolution for Fabric Activator monitor commands."""
 
 import re
+from argparse import Namespace
 from dataclasses import dataclass
 from typing import Callable, Iterable, Optional
 
@@ -14,6 +15,7 @@ from fabric_cli.client.fab_api_event import (
     McpEventClient,
     RuleInfo,
 )
+from fabric_cli.commands.monitor.fab_monitor_cursor_store import CursorKey
 from fabric_cli.core import fab_constant
 from fabric_cli.core import fab_handle_context as handle_context
 from fabric_cli.core.fab_commands import Command
@@ -37,13 +39,26 @@ class ResolvedReflexItem:
 
 @dataclass(frozen=True)
 class ResolvedMonitorTarget:
-    """Fully resolved Activator rule target."""
+    """Fully resolved Activator rule or `.EventSchemaSet` Business Event target."""
 
     workspace_id: str
     artifact_id: str
     rule_id: str
     item_path: str
     display_path: str
+    cursor_workspace_id: Optional[str] = None
+    cursor_artifact_id: Optional[str] = None
+    cursor_rule_id: Optional[str] = None
+    is_business_event: bool = False
+
+    def cursor_key(self, consumer: str) -> CursorKey:
+        """Build the local CursorStore key for this monitor target and consumer."""
+        return CursorKey(
+            workspace_id=self.cursor_workspace_id or self.workspace_id,
+            artifact_id=self.cursor_artifact_id or self.artifact_id,
+            rule_id=self.cursor_rule_id or self.rule_id,
+            consumer=consumer,
+        )
 
 
 def format_monitor_path(
@@ -137,7 +152,10 @@ def split_monitor_path(raw_path: str | list[str]) -> tuple[Optional[str], str]:
         )
 
     for seg in parent_unescaped[:-1]:
-        if seg.lower().endswith(f".{ItemType.REFLEX.value.lower()}"):
+        lowered_seg = seg.lower()
+        if lowered_seg.endswith(
+            f".{ItemType.REFLEX.value.lower()}"
+        ) or lowered_seg.endswith(f".{ItemType.EVENT_SCHEMA_SET.value.lower()}"):
             raise FabricCLIError(
                 ErrorMessages.Monitor.invalid_monitor_path(normalized),
                 fab_constant.ERROR_INVALID_PATH,
@@ -202,12 +220,15 @@ def resolve_monitor_target(
     client_factory: Callable[[], EventTransportClient],
     *,
     command: Command = Command.MONITOR_SUBSCRIBE,
+    activator_path: Optional[str] = None,
+    args: Optional[Namespace] = None,
+    provision_business_event: bool = True,
 ) -> ResolvedMonitorTarget:
-    """Resolve `Workspace.Workspace/[Folder.Folder/]Activator.Reflex/<ruleId-or-name>`.
+    """Resolve a `.Reflex/<ruleId-or-name>` or `.EventSchemaSet/<eventTypeName>` target.
 
     Supports absolute paths, `~/` personal workspace paths, nested folders, and
     relative paths with `fab cd` (including when the current context is already
-    a `.Reflex` item). Fails if `/<ruleId>` is missing or the item is not `.Reflex`.
+    a `.Reflex` or `.EventSchemaSet` item).
     """
     display_path = utils.process_nargs(raw_path).strip()
     parent_path, rule_segment = split_monitor_path(raw_path)
@@ -223,6 +244,11 @@ def resolve_monitor_target(
             if item_type == ItemType.REFLEX:
                 raise FabricCLIError(
                     ErrorMessages.Monitor.missing_rule_id(display_path),
+                    fab_constant.ERROR_INVALID_PATH,
+                )
+            if item_type == ItemType.EVENT_SCHEMA_SET:
+                raise FabricCLIError(
+                    ErrorMessages.Monitor.missing_business_event_name(display_path),
                     fab_constant.ERROR_INVALID_PATH,
                 )
             if item_type is not None:
@@ -243,6 +269,11 @@ def resolve_monitor_target(
                     ErrorMessages.Monitor.missing_rule_id(display_path),
                     fab_constant.ERROR_INVALID_PATH,
                 )
+            if item_type == ItemType.EVENT_SCHEMA_SET:
+                raise FabricCLIError(
+                    ErrorMessages.Monitor.missing_business_event_name(display_path),
+                    fab_constant.ERROR_INVALID_PATH,
+                )
             if item_type is not None:
                 raise FabricCLIError(
                     ErrorMessages.Monitor.unsupported_item_type(item_type.value),
@@ -254,10 +285,73 @@ def resolve_monitor_target(
             )
         item = parent_ctx
 
+    if item.item_type == ItemType.EVENT_SCHEMA_SET:
+        item.check_command_support(command)
+
+        workspace_id = item.workspace.id
+        schema_set_id = item.id
+        if not workspace_id or not schema_set_id:
+            raise FabricCLIError(
+                ErrorMessages.Common.resource_not_found(
+                    {"type": "EventSchemaSet", "name": item.name}
+                ),
+                fab_constant.ERROR_NOT_FOUND,
+            )
+
+        from fabric_cli.commands.monitor.fab_event_schema_set import (
+            ensure_business_event_subscription_rule,
+            resolve_business_event_info,
+        )
+
+        event_info = resolve_business_event_info(
+            workspace_id=workspace_id,
+            schema_set_id=schema_set_id,
+            event_ref=rule_segment,
+            item_path=item.path,
+        )
+        event_display_path = f"{item.path}/{event_info.name}"
+
+        if provision_business_event:
+            managed = ensure_business_event_subscription_rule(
+                item,
+                event_info,
+                activator_path=activator_path,
+                args=args,
+            )
+            return ResolvedMonitorTarget(
+                workspace_id=managed.workspace_id,
+                artifact_id=managed.artifact_id,
+                rule_id=managed.rule_id,
+                item_path=item.path,
+                display_path=event_display_path,
+                cursor_workspace_id=workspace_id,
+                cursor_artifact_id=schema_set_id,
+                cursor_rule_id=event_info.name,
+                is_business_event=True,
+            )
+
+        return ResolvedMonitorTarget(
+            workspace_id=workspace_id,
+            artifact_id=schema_set_id,
+            rule_id=event_info.name,
+            item_path=item.path,
+            display_path=event_display_path,
+            cursor_workspace_id=workspace_id,
+            cursor_artifact_id=schema_set_id,
+            cursor_rule_id=event_info.name,
+            is_business_event=True,
+        )
+
     if item.item_type != ItemType.REFLEX:
         raise FabricCLIError(
             ErrorMessages.Monitor.unsupported_item_type(item.item_type.value),
             fab_constant.ERROR_UNSUPPORTED_ITEM_TYPE,
+        )
+
+    if activator_path:
+        raise FabricCLIError(
+            ErrorMessages.Monitor.activator_only_for_business_events(),
+            fab_constant.ERROR_INVALID_INPUT,
         )
 
     item.check_command_support(command)
