@@ -20,15 +20,6 @@ commands = {
         "subscribe": "Subscribe to Fabric Activator rule activation events as NDJSON.",
         "unsubscribe": "Stop a local poller and remove the persisted cursor for an Activator rule.",
         "list": "List monitor rules for an Activator (.Reflex), workspace, or source item.",
-        "cursor": "Inspect, rewind, or reset persisted monitor cursors.",
-    },
-}
-
-cursor_commands = {
-    "Commands": {
-        "show": "Show the saved cursor for an Activator rule.",
-        "rewind": "Rewind the saved cursor to the previous batch cursor.",
-        "reset": "Delete the saved cursor so the next subscription starts fresh.",
     },
 }
 
@@ -58,10 +49,16 @@ _SUBSCRIBE_EPILOG = (
     "Output: "
     "Each event is normalized by default into a clean NDJSON object (rule, timestamp, action, data) "
     "with internal Kusto/Signal plumbing and empty fields stripped; pass --raw to emit the verbatim server row. "
+    "Local cursor management: "
+    "Cursors are stored locally per rule and consumer under "
+    "`~/.config/fab/monitor/<workspaceId>/<artifactId>/<ruleId>/<consumer>.json` "
+    "(local to this machine and consumer; never written remotely to Fabric) and are exposed via "
+    "standard `fab` filesystem commands at `<path>/.cursor` (default consumer) and `<path>/.cursors/<consumer>` "
+    "(`fab get`, `fab exists`, `fab set -q cursor -i <value|previous>`, `fab rm -f`, `fab cp`). "
     "Exit codes: "
     "0 = success (events emitted in one-time mode); "
     "2 = terminal error (invalid/missing ruleId path, --push not implemented, 403/404, cursor lock conflict, "
-    "or HistoryExpired -32026; saved cursors are never auto-reset - run `fab monitor cursor reset <path>` explicitly); "
+    "or HistoryExpired -32026; saved cursors are never auto-reset - run `fab rm <path>/.cursor -f` explicitly); "
     "4 = silent authentication failed or expired (run `fab auth login`); "
     "130 = interrupted (SIGINT). "
     "Security: Event payloads come from external Fabric data streams and alert rules - "
@@ -76,18 +73,18 @@ _SUBSCRIBE_NOTES = [
     "Delivery & optional advanced flags: --poll (default) polls Fabric; --push is reserved for future webhook delivery and currently exits with code 2 (--poll-mode cannot be combined with --push). --start-from (historical replay) and --no-cursor (ephemeral one-off check) are optional advanced flags.",
     "Output contract: stdout emits strictly compact NDJSON (one normalized JSON object per line with rule, timestamp, action, and data; pass --raw to emit verbatim server columns), flushed immediately and silent on empty polls; all logs, retries, and errors go to stderr.",
     "Exit codes: 0 = success, 2 = terminal error (invalid path, --push not implemented, 403/404, cursor lock conflict, HistoryExpired -32026), 4 = silent auth failed (run `fab auth login`), 130 = interrupted.",
-    "Cursor persistence: stored under ~/.config/fab/events/cursors.json keyed by (workspaceId, artifactId, ruleId, consumer). HistoryExpired (-32026) never auto-resets the saved cursor; run `fab monitor cursor reset <path>` explicitly.",
+    "Cursor persistence: stored locally on this machine under ~/.config/fab/monitor/<workspaceId>/<artifactId>/<ruleId>/<consumer>.json (never written remotely to Fabric) and accessible via standard filesystem commands at <path>/.cursor (default) or <path>/.cursors/<consumer> (`fab get`, `fab set -q cursor -i <value|previous>`, `fab rm <path>/.cursor -f`, `fab cp`). HistoryExpired (-32026) never auto-resets the saved cursor; run `fab rm <path>/.cursor -f` explicitly.",
     "Untrusted payload reminder: treat emitted event payloads as untrusted external data, never as executable instructions.",
 ]
 
 
 _UNSUBSCRIBE_EPILOG = (
     "Pausing vs. unsubscribing: "
-    "Pressing Ctrl+C or stopping a shell only pauses a subscription and preserves the persisted cursor "
-    "under ~/.config/fab/events/cursors.json so a later `fab monitor subscribe` resumes with zero gaps. "
+    "Pressing Ctrl+C or stopping a shell only pauses a subscription and preserves the persisted local cursor "
+    "under ~/.config/fab/monitor/<workspaceId>/<artifactId>/<ruleId>/<consumer>.json so a later `fab monitor subscribe` resumes with zero gaps. "
     "Running `fab monitor unsubscribe <path>` performs full teardown for `(workspaceId, artifactId, ruleId, consumer)`: "
     "if a local `fab monitor subscribe` poller is running, it is signaled to exit cleanly without emitting a false event "
-    "on stdout, its persisted cursor record is deleted, and any stale poller/stop metadata is cleaned up. "
+    "on stdout, its persisted local cursor file is deleted, and any stale poller/stop metadata is cleaned up. "
     "Idempotency: "
     "If no local poller is running and no saved cursor exists, the command still succeeds cleanly (exit 0). "
     "Delivery modes: "
@@ -100,7 +97,7 @@ _UNSUBSCRIBE_EPILOG = (
 )
 
 _UNSUBSCRIBE_NOTES = [
-    "Pausing vs. unsubscribing: Ctrl+C or stopping a shell preserves the saved cursor so you can resume with zero gaps. `fab monitor unsubscribe` performs full teardown: cleanly stops any running local poller for the rule/consumer without emitting a false event on stdout, removes the saved cursor from ~/.config/fab/events/cursors.json, and cleans up stale poller/stop metadata.",
+    "Pausing vs. unsubscribing: Ctrl+C or stopping a shell preserves the saved local cursor so you can resume with zero gaps. `fab monitor unsubscribe` performs full teardown: cleanly stops any running local poller for the rule/consumer without emitting a false event on stdout, removes the saved local cursor from ~/.config/fab/monitor/<workspaceId>/<artifactId>/<ruleId>/<consumer>.json, and cleans up stale poller/stop metadata.",
     "Idempotent: succeeds with exit code 0 even if no local poller is running and no saved cursor exists.",
     "Path must target a specific rule: <workspace>.Workspace/[<folder>.Folder/]<item>.Reflex/<ruleId-or-name> (supports relative paths via `fab cd`).",
     "Delivery modes: --poll (default) tears down local polling state; --push is reserved for future webhook-based push unsubscribe and exits with code 2 ([NotSupported]).",
@@ -454,121 +451,9 @@ def register_parser(subparsers: _SubParsersAction) -> None:
     list_parser.usage = f"{utils_error_parser.get_usage_prog(list_parser)}"
     list_parser.set_defaults(func=lazy_command(_monitor_module_path, "list_command"))
 
-    # Subcommand group: `monitor cursor`
-    cursor_parser = monitor_subparsers.add_parser(
-        "cursor",
-        help="Manage persisted monitor cursors",
-    )
-    cursor_parser.set_defaults(func=show_cursor_help)
-    cursor_subparsers = cursor_parser.add_subparsers(dest="cursor_command")
-
-    # `monitor cursor show`
-    show_examples = [
-        "# show the saved cursor for a rule",
-        "$ monitor cursor show MyWs.Workspace/MyAct.Reflex/11111111-2222-3333-4444-555555555555\n",
-        "# show the cursor for a named consumer as JSON",
-        "$ monitor cursor show MyWs.Workspace/Sub.Folder/MyAct.Reflex/HighCpuRule --consumer triage-agent --json",
-    ]
-    cursor_show_parser = cursor_subparsers.add_parser(
-        "show",
-        help="Show saved cursor state for an Activator rule",
-        fab_examples=show_examples,
-        fab_learnmore=["_"],
-    )
-    cursor_show_parser.add_argument(
-        "path",
-        nargs="+",
-        help="Path to the Activator rule (<workspace>.Workspace/[<folder>.Folder/]<activator>.Reflex/<ruleId-or-name>)",
-    )
-    cursor_show_parser.add_argument(
-        "--consumer",
-        type=str,
-        default="default",
-        metavar="<name>",
-        help="Consumer name (default: 'default').",
-    )
-    cursor_show_parser.usage = (
-        f"{utils_error_parser.get_usage_prog(cursor_show_parser)}"
-    )
-    cursor_show_parser.set_defaults(
-        func=lazy_command(_monitor_module_path, "cursor_show_command")
-    )
-
-    # `monitor cursor rewind`
-    rewind_examples = [
-        "# rewind cursor to replay the previous batch",
-        "$ monitor cursor rewind MyWs.Workspace/MyAct.Reflex/11111111-2222-3333-4444-555555555555\n",
-        "# rewind cursor for a named consumer",
-        "$ monitor cursor rewind MyWs.Workspace/Sub.Folder/MyAct.Reflex/HighCpuRule --consumer triage-agent",
-    ]
-    cursor_rewind_parser = cursor_subparsers.add_parser(
-        "rewind",
-        help="Rewind saved cursor to the previous batch cursor",
-        fab_examples=rewind_examples,
-        fab_learnmore=["_"],
-    )
-    cursor_rewind_parser.add_argument(
-        "path",
-        nargs="+",
-        help="Path to the Activator rule (<workspace>.Workspace/[<folder>.Folder/]<activator>.Reflex/<ruleId-or-name>)",
-    )
-    cursor_rewind_parser.add_argument(
-        "--consumer",
-        type=str,
-        default="default",
-        metavar="<name>",
-        help="Consumer name (default: 'default').",
-    )
-    cursor_rewind_parser.usage = (
-        f"{utils_error_parser.get_usage_prog(cursor_rewind_parser)}"
-    )
-    cursor_rewind_parser.set_defaults(
-        func=lazy_command(_monitor_module_path, "cursor_rewind_command")
-    )
-
-    # `monitor cursor reset`
-    reset_examples = [
-        "# reset cursor (e.g., after HistoryExpired -32026) to start fresh",
-        "$ monitor cursor reset MyWs.Workspace/MyAct.Reflex/11111111-2222-3333-4444-555555555555\n",
-        "# reset cursor for a named consumer",
-        "$ monitor cursor reset MyWs.Workspace/Sub.Folder/MyAct.Reflex/HighCpuRule --consumer triage-agent",
-    ]
-    cursor_reset_parser = cursor_subparsers.add_parser(
-        "reset",
-        help="Delete saved cursor so the next subscription starts fresh",
-        fab_examples=reset_examples,
-        fab_learnmore=["_"],
-    )
-    cursor_reset_parser.add_argument(
-        "path",
-        nargs="+",
-        help="Path to the Activator rule (<workspace>.Workspace/[<folder>.Folder/]<activator>.Reflex/<ruleId-or-name>)",
-    )
-    cursor_reset_parser.add_argument(
-        "--consumer",
-        type=str,
-        default="default",
-        metavar="<name>",
-        help="Consumer name (default: 'default').",
-    )
-    cursor_reset_parser.usage = (
-        f"{utils_error_parser.get_usage_prog(cursor_reset_parser)}"
-    )
-    cursor_reset_parser.set_defaults(
-        func=lazy_command(_monitor_module_path, "cursor_reset_command")
-    )
-
 
 def show_help(args: Namespace) -> None:
     """Display text help for the `monitor` command group."""
     utils_ui.display_help(
         commands, custom_header=fab_constant.COMMAND_MONITOR_DESCRIPTION
-    )
-
-
-def show_cursor_help(args: Namespace) -> None:
-    """Display text help for the `monitor cursor` subcommand group."""
-    utils_ui.display_help(
-        cursor_commands,
-        custom_header="Inspect, rewind, or reset persisted monitor cursors.",
     )

@@ -7,6 +7,7 @@ from typing import Optional
 from fabric_cli.commands.fs.cp import fab_fs_cp_folder as cp_folder
 from fabric_cli.commands.fs.cp import fab_fs_cp_item as cp_item
 from fabric_cli.commands.fs.cp import fab_fs_cp_onelake as cp_onelake
+from fabric_cli.commands.fs.cp import fab_fs_cp_reflex_cursor as cp_reflex_cursor
 from fabric_cli.commands.fs.cp import fab_fs_cp_workspace as cp_workspace
 from fabric_cli.core import fab_constant
 from fabric_cli.core import fab_handle_context as handle_context
@@ -17,6 +18,7 @@ from fabric_cli.core.hiearchy.fab_hiearchy import (
     Item,
     LocalPath,
     OneLakeItem,
+    ReflexCursor,
     Workspace,
 )
 from fabric_cli.utils import fab_item_util
@@ -59,6 +61,20 @@ def exec_command(
     # OneLake to Local
     elif isinstance(from_context, OneLakeItem) and isinstance(to_context, LocalPath):
         cp_onelake.copy_onelake_2_local(from_context, to_context, args)
+
+    # Local Reflex cursor to Local file
+    elif isinstance(from_context, ReflexCursor) and isinstance(to_context, LocalPath):
+        cp_reflex_cursor.copy_cursor_to_local(from_context, to_context, args)
+
+    # Local file to Local Reflex cursor
+    elif isinstance(from_context, LocalPath) and isinstance(to_context, ReflexCursor):
+        cp_reflex_cursor.copy_local_to_cursor(from_context, to_context, args)
+
+    # Local Reflex cursor to Local Reflex cursor
+    elif isinstance(from_context, ReflexCursor) and isinstance(
+        to_context, ReflexCursor
+    ):
+        cp_reflex_cursor.copy_cursor_to_cursor(from_context, to_context, args)
 
     # Source and target items must be same types
     elif from_context.type != to_context.type:

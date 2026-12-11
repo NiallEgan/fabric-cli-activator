@@ -39,6 +39,7 @@ from fabric_cli.core.hiearchy.fab_hiearchy import (
     Item,
     LocalPath,
     OneLakeItem,
+    ReflexCursor,
     Tenant,
     VirtualWorkspaceItem,
     Workspace,
@@ -243,6 +244,7 @@ def extract_from_to_paths(
                     isinstance(context, OneLakeItem)
                     or isinstance(context, Item)
                     or isinstance(context, LocalPath)
+                    or isinstance(context, ReflexCursor)
                     for context in (from_context, to_context)
                 ) or (
                     isinstance(from_context, Workspace)

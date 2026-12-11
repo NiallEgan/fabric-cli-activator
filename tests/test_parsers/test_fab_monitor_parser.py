@@ -132,25 +132,18 @@ def test_monitor_list_parser_with_and_without_path_success(
     assert Command.get_command_path(args_default) == "monitor list"
 
 
-@pytest.mark.parametrize("subcmd", ["show", "rewind", "reset"])
-def test_monitor_cursor_parser_subcommands_success(
-    parser: CustomArgumentParser, subcmd: str
+def test_monitor_cursor_subcommand_group_is_removed(
+    parser: CustomArgumentParser,
 ) -> None:
-    args = parser.parse_args(
-        [
-            "monitor",
-            "cursor",
-            subcmd,
-            "MyWs.Workspace/MyAct.Reflex/11111111-2222-3333-4444-555555555555",
-            "--consumer",
-            "worker-1",
-        ]
-    )
-    assert args.command == "monitor"
-    assert args.monitor_command == "cursor"
-    assert args.cursor_command == subcmd
-    assert args.consumer == "worker-1"
-    assert Command.get_command_path(args) == f"monitor cursor {subcmd}"
+    for argv in (
+        ["monitor", "cursor"],
+        ["monitor", "cursor", "show", "MyWs.Workspace/MyAct.Reflex/rule1"],
+        ["monitor", "cursor", "rewind", "MyWs.Workspace/MyAct.Reflex/rule1"],
+        ["monitor", "cursor", "reset", "MyWs.Workspace/MyAct.Reflex/rule1"],
+    ):
+        with pytest.raises(SystemExit) as exc:
+            parser.parse_args(argv)
+        assert exc.value.code == 2
 
 
 def test_monitor_subscribe_help_includes_delivery_poll_modes_exit_codes_and_security(
@@ -175,7 +168,8 @@ def test_monitor_subscribe_help_includes_delivery_poll_modes_exit_codes_and_secu
     assert "NEVER wake you" in text_help_flat
     assert "read_bash/read_powershell" in text_help_flat
     assert "HistoryExpired" in text_help_flat
-    assert "fab monitor cursor reset" in text_help_flat
+    assert "fab rm <path>/.cursor -f" in text_help_flat
+    assert "fab monitor cursor" not in text_help_flat
     assert "fab auth login" in text_help_flat
     assert "--raw" in text_help_flat
     assert "--timeout" not in text_help_flat
@@ -203,7 +197,8 @@ def test_monitor_subscribe_help_includes_delivery_poll_modes_exit_codes_and_secu
     assert "NEVER wake" in notes_joined
     assert "read_bash/read_powershell" in notes_joined
     assert "untrusted" in notes_joined.lower()
-    assert "fab monitor cursor reset" in notes_joined
+    assert "fab rm <path>/.cursor -f" in notes_joined
+    assert "fab monitor cursor" not in notes_joined
     poll_mode_flag = next(f for f in data["flags"] if f["name"] == "--poll-mode")
     assert poll_mode_flag["default"] == "one-time"
     assert "NEVER wake you" in poll_mode_flag["description"]
@@ -289,6 +284,9 @@ def test_monitor_group_help_and_unsubscribe_help_text_and_json_success(
     assert exc_group.value.code == 0
     group_help = capsys.readouterr().out
     assert "unsubscribe" in group_help
+    assert "subscribe" in group_help
+    assert "list" in group_help
+    assert "cursor:" not in group_help
 
     with pytest.raises(SystemExit) as exc_text:
         parser.parse_args(["monitor", "unsubscribe", "--help"])
@@ -299,7 +297,7 @@ def test_monitor_group_help_and_unsubscribe_help_text_and_json_success(
     assert "--consumer" in text_help
     assert "Ctrl+C" in text_help
     assert "NotSupported" in text_help
-    assert "cursors.json" in text_help
+    assert "~/.config/fab/monitor/" in text_help
 
     with pytest.raises(SystemExit) as exc_json:
         parser.parse_args(["monitor", "unsubscribe", "--help", "--json"])
@@ -496,7 +494,7 @@ def test_monitor_create_and_list_help_text_and_json_success(
     assert "subscribe" in group_help
     assert "unsubscribe" in group_help
     assert "list" in group_help
-    assert "cursor" in group_help
+    assert "cursor:" not in group_help
 
     with pytest.raises(SystemExit) as exc_create_text:
         parser.parse_args(["monitor", "create", "--help"])

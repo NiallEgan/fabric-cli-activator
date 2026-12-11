@@ -7,7 +7,6 @@ import sys
 from argparse import Namespace
 
 from fabric_cli.commands.monitor import fab_monitor_create as monitor_create
-from fabric_cli.commands.monitor import fab_monitor_cursor as monitor_cursor
 from fabric_cli.commands.monitor import fab_monitor_list as monitor_list
 from fabric_cli.commands.monitor import fab_monitor_subscribe as monitor_subscribe
 from fabric_cli.commands.monitor import fab_monitor_unsubscribe as monitor_unsubscribe
@@ -72,21 +71,3 @@ def create_command(args: Namespace) -> None:
 @set_command_context()
 def list_command(args: Namespace) -> None:
     monitor_list.list_rules(args)
-
-
-@handle_exceptions()
-@set_command_context()
-def cursor_show_command(args: Namespace) -> None:
-    monitor_cursor.show_cursor(args)
-
-
-@handle_exceptions()
-@set_command_context()
-def cursor_rewind_command(args: Namespace) -> None:
-    monitor_cursor.rewind_cursor(args)
-
-
-@handle_exceptions()
-@set_command_context()
-def cursor_reset_command(args: Namespace) -> None:
-    monitor_cursor.reset_cursor(args)

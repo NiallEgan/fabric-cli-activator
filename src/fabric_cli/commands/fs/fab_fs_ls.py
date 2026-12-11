@@ -15,14 +15,21 @@ from fabric_cli.commands.fs.ls import (
     fab_fs_ls_managedprivateendpoint as ls_managedprivateendpoint,
 )
 from fabric_cli.commands.fs.ls import fab_fs_ls_onelake as ls_onelake
+from fabric_cli.commands.fs.ls import fab_fs_ls_reflex as ls_reflex
 from fabric_cli.commands.fs.ls import fab_fs_ls_sparkpool as ls_sparkpool
 from fabric_cli.commands.fs.ls import fab_fs_ls_workspace as ls_workspace
-from fabric_cli.core.fab_types import VirtualItemContainerType, VirtualWorkspaceType
+from fabric_cli.core.fab_types import (
+    ItemType,
+    VirtualItemContainerType,
+    VirtualWorkspaceType,
+)
 from fabric_cli.core.hiearchy.fab_folder import Folder
 from fabric_cli.core.hiearchy.fab_hiearchy import (
     FabricElement,
     Item,
     OneLakeItem,
+    ReflexCursorsContainer,
+    ReflexRule,
     Tenant,
     VirtualItemContainer,
     VirtualWorkspace,
@@ -41,7 +48,14 @@ def exec_command(args, context: FabricElement):
     elif isinstance(context, Folder):
         ls_folder.exec(context, args)
     elif isinstance(context, Item):
-        ls_onelake.list_item_folders(context, args)
+        if context.item_type == ItemType.REFLEX:
+            ls_reflex.list_rules(context, args)
+        else:
+            ls_onelake.list_item_folders(context, args)
+    elif isinstance(context, ReflexRule):
+        ls_reflex.list_rule_children(context, args)
+    elif isinstance(context, ReflexCursorsContainer):
+        ls_reflex.list_cursors(context, args)
     elif isinstance(context, OneLakeItem):
         ls_onelake.list_onelake(context, args)
     elif isinstance(context, VirtualItemContainer):

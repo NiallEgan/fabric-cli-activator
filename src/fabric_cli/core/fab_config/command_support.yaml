@@ -62,15 +62,6 @@ commands:
           - kql_database
           - eventstream
           - report
-      cursor_show:
-        supported_items:
-          - reflex
-      cursor_rewind:
-        supported_items:
-          - reflex
-      cursor_reset:
-        supported_items:
-          - reflex
 
   job:
     supported_items:
@@ -130,6 +121,8 @@ commands:
           - virtual_workspace
           - virtual_item_container
           - onelake
+          - reflex_rule
+          - reflex_cursors_container
         supported_items:
           - lakehouse
           - spark_job_definition
@@ -137,6 +130,7 @@ commands:
           - kql_database
           - mirrored_database
           - semantic_model
+          - reflex
           - capacity
           - domain
           - spark_pool
@@ -155,6 +149,7 @@ commands:
           - item
           - onelake # TODO only shortcuts
           - folder
+          - reflex_cursor
         supported_items:
           - spark_pool
           - capacity
@@ -225,6 +220,7 @@ commands:
           - folder
           - onelake
           - local_path
+          - reflex_cursor
         supported_items: # same as export
           - deployment_plan
           - report
@@ -276,12 +272,16 @@ commands:
           - virtual_item
           - virtual_workspace_item
           - onelake
+          - reflex_rule
+          - reflex_cursors_container
       exists:
         supported_elements:
           - workspace
           - item
           - onelake
           - folder
+          - reflex_rule
+          - reflex_cursor
         supported_items:
           - spark_pool
           - capacity
@@ -379,6 +379,7 @@ commands:
           - item
           - onelake 
           - folder
+          - reflex_cursor
         supported_items:
           - sparkpool
           - capacity
@@ -409,6 +410,7 @@ commands:
           - item
           - onelake # TODO only shortcuts
           - folder
+          - reflex_cursor
         supported_items:
           - sparkpool
           - capacity

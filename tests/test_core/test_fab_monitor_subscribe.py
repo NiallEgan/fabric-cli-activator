@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT License.
 
-"""Unit tests for `fab monitor subscribe`, `fab monitor list`, and `fab monitor cursor`."""
+"""Unit tests for `fab monitor subscribe` and `fab monitor list`."""
 
 import io
 import json
@@ -23,7 +23,6 @@ from fabric_cli.client.fab_api_event import (
     PollResult,
     RuleInfo,
 )
-from fabric_cli.commands.monitor import fab_monitor_cursor as monitor_cursor
 from fabric_cli.commands.monitor import fab_monitor_list as monitor_list
 from fabric_cli.commands.monitor.fab_monitor_cursor_store import (
     CursorKey,
@@ -301,7 +300,7 @@ def test_subscribe_ignores_start_from_when_saved_cursor_exists(tmp_path: Path) -
     assert client.calls[0]["cursor"] == "saved-c0"
     assert client.calls[0]["start_from"] is None
     assert "ignoring --start-from" in stderr.getvalue()
-    assert "fab monitor cursor reset" in stderr.getvalue()
+    assert f"fab rm {RULE_PATH}/.cursor -f" in stderr.getvalue()
 
 
 def test_subscribe_stream_mode_drains_has_more_and_enforces_min_poll_floor(
@@ -607,7 +606,7 @@ def test_subscribe_history_expired_exits_2_and_preserves_cursor(tmp_path: Path) 
     err_text = stderr.getvalue()
     assert "HistoryExpired" in err_text
     assert "NOT auto-reset" in err_text
-    assert "fab monitor cursor reset" in err_text
+    assert f"fab rm {RULE_PATH}/.cursor -f" in err_text
     still_saved = store.get_cursor(key)
     assert still_saved is not None
     assert still_saved.cursor == "stale-cursor-abc"
@@ -799,61 +798,6 @@ def test_monitor_list_empty_and_auth_error(
         monitor_list.list_rules(args, client=empty_client, token_checker=_fail_auth)
     assert exc.value.status_code == fab_constant.ERROR_UNAUTHORIZED
     assert "fab auth login" in exc.value.message
-
-
-def test_monitor_cursor_show_rewind_reset_json_and_text_success(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    store = CursorStore(base_dir=str(tmp_path / "events"))
-    key = CursorKey(WS_ID, ACT_ID, RULE_ID, "triage")
-    store.save_cursor(key, "c0", record_previous=False)
-    store.save_cursor(key, "c1", record_previous=True)
-
-    json_args = Namespace(
-        command="monitor",
-        monitor_command="cursor",
-        path=[RULE_PATH],
-        consumer="triage",
-        output_format="json",
-    )
-    text_args = Namespace(
-        command="monitor",
-        monitor_command="cursor",
-        path=[RULE_PATH],
-        consumer="triage",
-        output_format="text",
-    )
-
-    with patch(
-        "fabric_cli.core.fab_handle_context.get_command_context",
-        return_value=_make_reflex_item(),
-    ):
-        # Text show
-        monitor_cursor.show_cursor(text_args, cursor_store=store)
-        show_text = capsys.readouterr().out
-        assert f"Workspace ID: {WS_ID}" in show_text
-        assert "Cursor: c1" in show_text
-        assert "Previous Cursor: c0" in show_text
-
-        # JSON show
-        monitor_cursor.show_cursor(json_args, cursor_store=store)
-        shown = json.loads(capsys.readouterr().out)
-        assert shown["status"] == "Success"
-        assert shown["result"]["data"][0]["cursor"] == "c1"
-        assert shown["result"]["data"][0]["previous_cursor"] == "c0"
-
-        # Text rewind
-        monitor_cursor.rewind_cursor(text_args, cursor_store=store)
-        rewind_text = capsys.readouterr().out
-        assert "Cursor: c0" in rewind_text
-        assert "Previous Cursor: None" in rewind_text
-        assert "Cursor rewound" in rewind_text
-
-        # JSON reset
-        monitor_cursor.reset_cursor(json_args, cursor_store=store)
-        reset_out = json.loads(capsys.readouterr().out)
-        assert reset_out["status"] == "Success"
-        assert store.get_cursor(key) is None
 
 
 def test_subscribe_registers_poller_metadata_and_exits_cleanly_on_stop_sentinel(

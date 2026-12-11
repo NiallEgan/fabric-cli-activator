@@ -25,6 +25,9 @@ class FabricElementType(Enum):
     ONELAKE = auto()
     LOCAL_PATH = auto()
     FOLDER = auto()
+    REFLEX_RULE = auto()
+    REFLEX_CURSORS_CONTAINER = auto()
+    REFLEX_CURSOR = auto()
 
     def __str__(self):
         """Return the camel case name of the enum, removing the underscores.
