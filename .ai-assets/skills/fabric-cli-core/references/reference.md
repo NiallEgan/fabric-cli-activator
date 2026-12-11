@@ -818,21 +818,26 @@ Create, discover, and continuously monitor business/data event and alert rules (
 Creates one Activator monitor rule for a supported Fabric source and always starts it immediately (`shouldRun: true`). Outputs the canonical `monitor_path` (`/<workspace>.Workspace/[<folder>.Folder/]<activator>.Reflex/<rule-name-or-id>`, using the rule name when path-safe and unique in the Activator or falling back to the rule ID) ready to pass into `fab monitor subscribe`.
 
 ```bash
-# Real-Time Hub workspace events
-fab monitor create "Workspace.Workspace" '<entities-json>' --event-type Microsoft.Fabric.ItemCreateSucceeded [--event-group-type Microsoft.Fabric.WorkspaceEvents] [--activator "Workspace.Workspace/Alerts.Reflex"] [--dry-run] [--json]
+# Power BI Report (PBIR auto-derivation + shorthand rule — no JSON needed!)
+fab monitor create "Workspace.Workspace/OrderMetricsReport.Report" --visual-id pbiActivatorRevenueVisual --measure-name "Total Revenue" --name "Total Revenue Drops Below 100" --when "< 100" --interval 3600 [--activator "Workspace.Workspace/Alerts.Reflex"] [--notify user@contoso.com] [--dry-run] [--json]
 
-# KQL Database (event-time or --snapshot)
-fab monitor create "Workspace.Workspace/Telemetry.KQLDatabase" '<entities-json>' --query "Telemetry | project Timestamp, Value" --interval 300 --time-field Timestamp [--ingestion-delay 120] [--query-parameters '<params-json>'] [--activator "Workspace.Workspace/Alerts.Reflex"] [--dry-run] [--json]
-fab monitor create "Workspace.Workspace/Telemetry.KQLDatabase" '<entities-json>' --query "Telemetry | project Value" --interval 300 --snapshot [--json]
+# KQL Database (shorthand threshold)
+fab monitor create "Workspace.Workspace/Telemetry.KQLDatabase" --query "Telemetry | project Timestamp, CpuPercent" --interval 300 --time-field Timestamp --name "High CPU" --when "CpuPercent > 80" [--activator "Workspace.Workspace/Alerts.Reflex"] [--dry-run] [--json]
+fab monitor create "Workspace.Workspace/Telemetry.KQLDatabase" --query "Telemetry | project CpuPercent" --interval 300 --snapshot --name "High CPU" --when "CpuPercent > 80" [--json]
 
-# Eventstream
-fab monitor create "Workspace.Workspace/Events.Eventstream" '<entities-json>' [--eventstream-stream MainStream] [--activator "Workspace.Workspace/Alerts.Reflex"] [--dry-run] [--json]
+# Real-Time Hub workspace events (shorthand per-event trigger)
+fab monitor create "Workspace.Workspace" --event-type Microsoft.Fabric.ItemCreateSucceeded --name "Item Created" --on-each-event [--event-group-type Microsoft.Fabric.WorkspaceEvents] [--activator "Workspace.Workspace/Alerts.Reflex"] [--dry-run] [--json]
 
-# Power BI Report
-fab monitor create "Workspace.Workspace/Revenue.Report" '<entities-json>' --powerbi-query '<query-json>' --metric-definition '<metric-json>' --dataset-id <guid> --page-id <page> --visual-id <visual> --measure-name <measure> --interval 300 [--dimension-value <val>] [--time-axis-filter-template <tpl>] [--ingestion-delay <sec>] [--dry-run] [--json]
+# Eventstream (shorthand or advanced <entities-json>)
+fab monitor create "Workspace.Workspace/Events.Eventstream" --name "Stream Alert" --on-each-event [--eventstream-stream MainStream] [--activator "Workspace.Workspace/Alerts.Reflex"] [--dry-run] [--json]
+
+# Advanced: inline <entities-json> for custom split/action graphs (or explicit --powerbi-query)
+fab monitor create "Workspace.Workspace/Revenue.Report" '<entities-json>' --powerbi-query '<query-json>' --page-id <page> --visual-id <visual> --measure-name <measure> --interval 300 [--metric-definition '<metric-json>'] [--dataset-id <guid>] [--dry-run] [--json]
 ```
 
-- Entities must be an inline JSON array of downstream Rule, view, and action entities where the Rule reaches `"$sourceEvent"` directly or via a `SplitEvent`/attribute chain.
+- **Shorthand flags**: pass `--name` with `--when "<op> <value>"` (uses `--measure-name` for `.Report`) or `--when "<field> <op> <value>"` (`<`, `<=`, `>`, `>=`, `==`, `!=`), or `--on-each-event`. `--notify <email>` defaults to the signed-in user's email; override copy with `--subject`, `--headline`, and `--message`.
+- **Power BI auto-derivation**: omitting `--powerbi-query` automatically extracts `datasetId`, `pageId`, `query`, and `metricDefinition` from the report's PBIR definition (`definition.pbir` + `visual.json`). When `--powerbi-query` is passed, `--metric-definition` and `--dataset-id` are auto-extracted unless supplied explicitly.
+- **Advanced `<entities-json>`**: supply an inline JSON array of downstream Rule, view, and action entities reaching `"$sourceEvent"` directly or via a `SplitEvent`/attribute chain (cannot be combined with shorthand flags).
 - Validates entity references, `parentObject` links, `EmailMessage` recipients, and split-identity bindings locally before writing, then reads back the persisted definition to verify.
 - Use `--dry-run` to run all local checks and preview the resolved `monitor_path` and summary without creating or modifying any item.
 

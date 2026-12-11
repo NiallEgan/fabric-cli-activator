@@ -109,18 +109,22 @@ _CREATE_EPILOG = (
     "Supported sources: Real-Time Hub workspace events (<workspace>.Workspace with --event-type), "
     "KQL Databases (.KQLDatabase with --query, --interval, and --time-field or --snapshot), "
     "Eventstreams (.Eventstream with optional --eventstream-stream), and Power BI Reports (.Report with "
-    "--powerbi-query, --metric-definition, --dataset-id, --page-id, --visual-id, --measure-name, and --interval). "
-    "Entities may reach '$sourceEvent' directly from the Rule or through a SplitEvent/attribute chain "
-    "(per-object rules). Create validates entity references and action bindings locally, always creates "
-    "the rule in started/running mode (shouldRun: true), reads the persisted definition back to verify, "
-    'and outputs the canonical monitor_path ready for `fab monitor subscribe "<monitor_path>"`. '
+    "--visual-id, --measure-name, and --interval — auto-deriving datasetId, pageId, query, and "
+    "metricDefinition from the report's PBIR definition when --powerbi-query is omitted). "
+    "Define the rule either with high-level shorthand flags (--name plus --when '<op> <value>' or "
+    "'<field> <op> <value>', or --on-each-event; --notify defaults to the signed-in user's email) "
+    "or with an advanced inline <entities-json> array reaching '$sourceEvent' directly or through a "
+    "SplitEvent/attribute chain. Create validates entity references and action bindings locally, "
+    "always creates the rule in started/running mode (shouldRun: true), reads the persisted definition "
+    'back to verify, and outputs the canonical monitor_path ready for `fab monitor subscribe "<monitor_path>"`. '
     "Use --dry-run to run every check without creating an Activator, wiring an Eventstream, or writing anything."
 )
 
 _CREATE_NOTES = [
     "Always creates the monitor rule in started/running mode (shouldRun: true).",
-    "Supported sources: <workspace>.Workspace (Real-Time Hub workspace events via --event-type), .KQLDatabase (--query, --interval, and --time-field or --snapshot), .Eventstream (optional --eventstream-stream), and .Report (--powerbi-query, --metric-definition, --dataset-id, --page-id, --visual-id, --measure-name, --interval).",
-    "Pass inline JSON array of downstream Rule, view, and action entities; the Rule must reach '$sourceEvent' directly or through a SplitEvent/attribute chain.",
+    "Shorthand rule syntax (recommended): omit <entities-json> and pass --name with --when '<op> <value>' (or '<field> <op> <value>' for <, <=, >, >=, ==, !=) or --on-each-event. --notify defaults to the signed-in user's email; override text with --subject, --headline, and --message.",
+    "Supported sources: <workspace>.Workspace (Real-Time Hub workspace events via --event-type), .KQLDatabase (--query, --interval, and --time-field or --snapshot), .Eventstream (optional --eventstream-stream), and .Report (--visual-id, --measure-name, --interval; auto-derives datasetId, pageId, query, and metricDefinition from PBIR definition, or extracts metricDefinition/datasetId from --powerbi-query when supplied).",
+    "Advanced entity syntax: pass an inline <entities-json> array of downstream Rule, view, and action entities reaching '$sourceEvent' directly or through a SplitEvent/attribute chain (cannot be combined with --name/--when/--on-each-event).",
     "Validates entity references, parentObject links, EmailMessage recipients, and split-identity action bindings locally before writing.",
     "Use --activator <path>.Reflex to reuse an existing Activator or create one at that path; omit --activator to create a new Activator named after the Rule in the source workspace.",
     "Use --dry-run to validate entities and preview the resolved monitor without creating or modifying any Fabric item.",
@@ -165,22 +169,76 @@ def _add_kql_source_arguments(parser) -> None:
     )
 
 
+def _add_shorthand_rule_arguments(parser) -> None:
+    parser.add_argument(
+        "--name",
+        dest="rule_name",
+        help="Display name of the monitor rule (required when using --when or --on-each-event).",
+    )
+    parser.add_argument(
+        "--when",
+        help=(
+            "Numeric threshold condition: '<op> <value>' (uses --measure-name for .Report) "
+            "or '<field> <op> <value>' with <, <=, >, >=, ==, !=."
+        ),
+    )
+    parser.add_argument(
+        "--on-each-event",
+        action="store_true",
+        help="Trigger on every matching event without a numeric threshold (ideal for Real-Time Hub / Eventstream).",
+    )
+    parser.add_argument(
+        "--notify",
+        action="append",
+        dest="notify_emails",
+        metavar="<email>",
+        help="Alert email recipient (repeat for multiple); defaults to the signed-in user's email.",
+    )
+    parser.add_argument(
+        "--subject",
+        help="Optional email subject override for shorthand alert rules.",
+    )
+    parser.add_argument(
+        "--headline",
+        help="Optional alert headline override for shorthand alert rules.",
+    )
+    parser.add_argument(
+        "--message",
+        help="Optional alert body message override for shorthand alert rules.",
+    )
+
+
 def _add_powerbi_source_arguments(parser) -> None:
     parser.add_argument(
         "--powerbi-query",
         dest="powerbi_query_json",
-        help="Inline JSON object for the Activator Power BI source query.",
+        help=(
+            "Optional inline JSON object for the Activator Power BI source query "
+            "(auto-derived from the report's PBIR definition when omitted)."
+        ),
     )
     parser.add_argument(
         "--metric-definition",
         dest="metric_definition_json",
-        help="Inline JSON DatasetMetric definition matching --powerbi-query.",
+        help=(
+            "Optional inline JSON DatasetMetric definition "
+            "(auto-extracted from --powerbi-query or PBIR when omitted)."
+        ),
     )
     parser.add_argument(
         "--dataset-id",
-        help="Power BI semantic model ID used by the report visual.",
+        help=(
+            "Optional Power BI semantic model ID "
+            "(auto-extracted from --powerbi-query or PBIR definition.pbir when omitted)."
+        ),
     )
-    parser.add_argument("--page-id", help="Report page ID for the selected visual.")
+    parser.add_argument(
+        "--page-id",
+        help=(
+            "Report page ID for the selected visual "
+            "(auto-derived from PBIR when omitted unless needed to disambiguate)."
+        ),
+    )
     parser.add_argument("--visual-id", help="Selected report visual ID.")
     parser.add_argument("--measure-name", help="Display name of the selected measure.")
     parser.add_argument(
@@ -203,11 +261,13 @@ def register_parser(subparsers: _SubParsersAction) -> None:
 
     # Subcommand: `monitor create`
     create_examples = [
-        "# create a started Real-Time Hub workspace event monitor",
-        '$ monitor create Operations.Workspace \'[{"uniqueIdentifier":"...","type":"timeSeriesView-v1","payload":{...}}]\' --event-type Microsoft.Fabric.ItemCreateSucceeded\n',
-        "# create a started KQL Database monitor with event-time ingestion in a specific Activator",
-        "$ monitor create Operations.Workspace/Telemetry.KQLDatabase '<entities-json>' --activator Operations.Workspace/Sub.Folder/Alerts.Reflex --query \"Telemetry | project Timestamp, Value\" --interval 300 --time-field Timestamp\n",
-        "# validate an Eventstream monitor with --dry-run and JSON output",
+        "# create a Power BI Report monitor using PBIR auto-derivation and shorthand flags",
+        '$ monitor create Sales.Workspace/OrderMetricsReport.Report --visual-id pbiActivatorRevenueVisual --measure-name "Total Revenue" --name "Total Revenue Drops Below 100" --when "< 100" --interval 3600\n',
+        "# create a KQL Database threshold monitor with shorthand flags",
+        '$ monitor create Operations.Workspace/Telemetry.KQLDatabase --query "Telemetry | project Timestamp, CpuPercent" --interval 300 --time-field Timestamp --name "High CPU" --when "CpuPercent > 80"\n',
+        "# create a Real-Time Hub workspace event monitor firing on every event",
+        '$ monitor create Operations.Workspace --event-type Microsoft.Fabric.ItemCreateSucceeded --name "Item Created" --on-each-event\n',
+        "# advanced: supply an inline <entities-json> array for custom split/action graphs",
         "$ monitor create Operations.Workspace/Events.Eventstream '<entities-json>' --eventstream-stream MainStream --dry-run --json",
     ]
     create_parser = monitor_subparsers.add_parser(
@@ -227,9 +287,12 @@ def register_parser(subparsers: _SubParsersAction) -> None:
     )
     create_parser.add_argument(
         "entities_json",
+        nargs="?",
+        default=None,
         metavar="<entities-json>",
-        help="Inline JSON array of downstream Rule, view, and action entities referencing '$sourceEvent'.",
+        help="Optional advanced inline JSON array of downstream Rule, view, and action entities referencing '$sourceEvent' (omit when using --name with --when or --on-each-event).",
     )
+    _add_shorthand_rule_arguments(create_parser)
     create_parser.add_argument(
         "--activator",
         type=fabric_path,

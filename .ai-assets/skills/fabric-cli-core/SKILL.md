@@ -162,7 +162,8 @@ When a user asks to create, discover, watch, or react to a business/data event o
   - `fab monitor list "<ws>.Workspace/<source>.KQLDatabase"` (or `.Eventstream` / `.Report`)
   - `fab monitor list "<ws>.Workspace/<item>.Reflex"`
 - Create a new monitor (always created in started/running mode) on a workspace (Real-Time Hub events), `.KQLDatabase`, `.Eventstream`, or `.Report`, optionally testing first with `--dry-run`:
-  - `fab monitor create "<source-path>" '<entities-json>' [--activator "<ws>.Workspace/<item>.Reflex"] [--dry-run] ...`
+  - Shorthand (recommended): `fab monitor create "<source-path>" --name "<rule>" --when "<op> <value>"` (or `--when "<field> <op> <value>"` / `--on-each-event`; `--notify` defaults to the signed-in user's email; `.Report` auto-derives dataset/page/query from PBIR with just `--visual-id`, `--measure-name`, `--interval`).
+  - Advanced (custom split/action entity graph): `fab monitor create "<source-path>" '<entities-json>' [--activator "<ws>.Workspace/<item>.Reflex"] [--dry-run] ...`
   - Pass the returned canonical `monitor_path` directly into `fab monitor subscribe`.
 - Subscribe in a background async shell using the bare default command (omit `--poll`, `--poll-mode`, `--start-from`, and `--no-cursor` — defaults already poll in one-time mode from now and persist the local cursor): `fab monitor subscribe "<ws>.Workspace/<item>.Reflex/<rule>"`
 - For continuous monitoring, after each batch arrives and is handled, **immediately re-run the same bare `fab monitor subscribe "<ws>.Workspace/<item>.Reflex/<rule>"`** in a background async shell so subsequent alerts are never missed.

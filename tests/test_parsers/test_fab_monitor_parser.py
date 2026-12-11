@@ -515,6 +515,13 @@ def test_monitor_create_and_list_help_text_and_json_success(
     create_flags = {f["name"] for f in create_data["flags"]}
     assert "--stopped" not in create_flags
     assert {
+        "--name",
+        "--when",
+        "--on-each-event",
+        "--notify",
+        "--subject",
+        "--headline",
+        "--message",
         "--activator",
         "--event-type",
         "--event-group-type",
@@ -537,6 +544,46 @@ def test_monitor_create_and_list_help_text_and_json_success(
         "--json",
     }.issubset(create_flags)
     assert "monitor_path" in " ".join(create_data["notes"])
+
+    shorthand_pbi = parser.parse_args(
+        [
+            "monitor",
+            "create",
+            "Sales.Workspace/OrderMetricsReport.Report",
+            "--activator",
+            "Sales.Workspace/Alerts.Reflex",
+            "--visual-id",
+            "pbiActivatorRevenueVisual",
+            "--measure-name",
+            "Total Revenue",
+            "--name",
+            "Total Revenue Drops Below 100",
+            "--when",
+            "< 100",
+            "--interval",
+            "3600",
+            "--notify",
+            "ops@contoso.com",
+            "--subject",
+            "Revenue alert",
+            "--headline",
+            "Revenue low",
+            "--message",
+            "Check orders",
+        ]
+    )
+    assert shorthand_pbi.entities_json is None
+    assert shorthand_pbi.rule_name == "Total Revenue Drops Below 100"
+    assert shorthand_pbi.when == "< 100"
+    assert shorthand_pbi.on_each_event is False
+    assert shorthand_pbi.notify_emails == ["ops@contoso.com"]
+    assert shorthand_pbi.subject == "Revenue alert"
+    assert shorthand_pbi.headline == "Revenue low"
+    assert shorthand_pbi.message == "Check orders"
+    assert shorthand_pbi.powerbi_query_json is None
+    assert shorthand_pbi.metric_definition_json is None
+    assert shorthand_pbi.dataset_id is None
+    assert shorthand_pbi.page_id is None
 
     list_args = parser.parse_args(
         [

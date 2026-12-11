@@ -33,6 +33,21 @@ from fabric_cli.utils.fab_monitor_definition import (
 )
 
 _ENTITIES_PATH = "ReflexEntities.json"
+_PBIR_DEFINITION_PATH = "definition.pbir"
+_PBIR_VISUAL_PATH_RE = re.compile(
+    r"^definition/pages/([^/]+)/visuals/([^/]+)/visual\.json$"
+)
+_WHEN_CONDITION_RE = re.compile(
+    r"^(?P<field>.*?)\s*(?P<op><=|>=|==|!=|<|>)\s*(?P<value>[+-]?(?:\d+(?:\.\d+)?|\.\d+))$"
+)
+_WHEN_OPERATOR_MAP: dict[str, str] = {
+    "<": "IsLessThan",
+    "<=": "IsLessThanOrEqualTo",
+    ">": "IsGreaterThan",
+    ">=": "IsGreaterThanOrEqualTo",
+    "==": "IsEqualTo",
+    "!=": "IsNotEqualTo",
+}
 _SOURCE_EVENT_PLACEHOLDER = "$sourceEvent"
 _REALTIME_HUB_SOURCE_TYPE = "realTimeHubSource-v1"
 _SOURCE_EVENT_TEMPLATE = "SourceEvent"
@@ -100,6 +115,7 @@ _ACTION_ROW_KINDS = {"EmailMessage", "TeamsMessage", "TeamsBinding", "EmailBindi
 
 def create_monitor(args: Namespace) -> None:
     """Create one started Activator monitor rule for a supported Fabric source."""
+    _validate_rule_input_mode(args)
     source = _resolve_source(args.path)
     event_types: list[str] | None = None
     tenant_id: str | None = None
@@ -170,8 +186,10 @@ def create_monitor(args: Namespace) -> None:
         )
         raise _invalid_input(message)
 
-    input_entities = decode_instances(
-        _parse_entities_json(args.entities_json, "create")
+    input_entities = _resolve_input_entities(
+        args,
+        source,
+        powerbi_settings=powerbi_settings,
     )
     rules = [entity for entity in input_entities if _is_rule_entity(entity)]
     if len(rules) != 1:
@@ -1860,34 +1878,912 @@ def _validate_kql_source_settings(args: Namespace) -> dict[str, Any]:
     }
 
 
+def _has_shorthand_rule_options(args: Namespace) -> bool:
+    return (
+        any(
+            getattr(args, name, None) is not None
+            for name in ("rule_name", "when", "subject", "headline", "message")
+        )
+        or bool(getattr(args, "on_each_event", False))
+        or bool(getattr(args, "notify_emails", None))
+    )
+
+
+def _validate_rule_input_mode(args: Namespace) -> None:
+    entities_json = getattr(args, "entities_json", None)
+    has_shorthand = _has_shorthand_rule_options(args)
+    if entities_json is not None and has_shorthand:
+        raise _invalid_input(
+            "Cannot combine <entities-json> with shorthand rule flags "
+            "(--name, --when, --on-each-event, --notify, --subject, --headline, --message)."
+        )
+    if entities_json is not None:
+        return
+    when_expr = getattr(args, "when", None)
+    on_each_event = bool(getattr(args, "on_each_event", False))
+    if when_expr is not None and on_each_event:
+        raise _invalid_input(
+            "Cannot combine --when with --on-each-event; choose one trigger condition."
+        )
+    if when_expr is None and not on_each_event:
+        raise _invalid_input(
+            "Provide either shorthand rule flags (--name with --when or --on-each-event) "
+            "or an inline <entities-json> array."
+        )
+    rule_name = getattr(args, "rule_name", None)
+    if not isinstance(rule_name, str) or not rule_name.strip():
+        raise _invalid_input(
+            "--name is required when creating a monitor with --when or --on-each-event."
+        )
+
+
+def _parse_when_condition(
+    raw: str,
+    *,
+    source: FabricElement,
+    default_field: str | None = None,
+) -> tuple[str, str, int | float]:
+    if not isinstance(raw, str) or not raw.strip():
+        raise _invalid_input(
+            "--when must be a numeric threshold expression such as '< 100' or 'CpuPercent > 80'."
+        )
+    match = _WHEN_CONDITION_RE.match(raw.strip())
+    if not match:
+        raise _invalid_input(
+            f"Invalid --when expression '{raw}'. Expected '<op> <number>' or "
+            "'<field> <op> <number>' using one of: <, <=, >, >=, ==, !=."
+        )
+    raw_field = match.group("field").strip()
+    if any(ch in raw_field for ch in "<>=!"):
+        raise _invalid_input(
+            f"Invalid --when expression '{raw}'. Field name cannot contain comparison operators."
+        )
+    field_name = raw_field or (
+        default_field.strip() if isinstance(default_field, str) else ""
+    )
+    if not field_name:
+        source_label = (
+            source.item_type.value if isinstance(source, Item) else "Workspace"
+        )
+        raise _invalid_input(
+            f"--when must include a field name for {source_label} monitors "
+            "(for example, --when 'CpuPercent > 80')."
+        )
+    op = match.group("op")
+    raw_value = match.group("value")
+    threshold: int | float = float(raw_value) if "." in raw_value else int(raw_value)
+    return field_name, op, threshold
+
+
+def _resolve_notify_recipients(args: Namespace) -> list[str]:
+    raw_emails = getattr(args, "notify_emails", None)
+    if raw_emails:
+        recipients: list[str] = []
+        for entry in raw_emails:
+            if not isinstance(entry, str) or not entry.strip():
+                raise _invalid_input("--notify email must be a non-empty address.")
+            cleaned = entry.strip()
+            if "@" not in cleaned or any(ch.isspace() for ch in cleaned):
+                raise _invalid_input(
+                    f"Invalid --notify email '{entry}'. Expected an email address such as user@contoso.com."
+                )
+            if cleaned not in recipients:
+                recipients.append(cleaned)
+        return recipients
+
+    try:
+        claims = FabAuth().get_token_claims(
+            fab_constant.SCOPE_FABRIC_DEFAULT,
+            ["upn", "preferred_username", "email"],
+        )
+    except FabricCLIError as ex:
+        raise _invalid_input(
+            "Could not determine a default notification email from the signed-in "
+            "Fabric identity; pass --notify <email> explicitly."
+        ) from ex
+    if isinstance(claims, dict):
+        for claim_name in ("upn", "preferred_username", "email"):
+            value = claims.get(claim_name)
+            if isinstance(value, str) and "@" in value.strip():
+                return [value.strip()]
+    raise _invalid_input(
+        "Could not determine a default notification email from the signed-in "
+        "Fabric identity; pass --notify <email> explicitly."
+    )
+
+
+def _build_email_action_row(
+    *,
+    recipients: list[str],
+    subject: str,
+    headline: str,
+    message: str,
+) -> dict[str, Any]:
+    return {
+        "name": "EmailBinding",
+        "kind": "EmailMessage",
+        "arguments": [
+            {"name": "messageLocale", "type": "string", "value": "en-US"},
+            {
+                "name": "sentTo",
+                "type": "array",
+                "values": [{"type": "string", "value": email} for email in recipients],
+            },
+            {
+                "name": "subject",
+                "type": "array",
+                "values": [{"type": "string", "value": subject}],
+            },
+            {
+                "name": "headline",
+                "type": "array",
+                "values": [{"type": "string", "value": headline}],
+            },
+            {
+                "name": "optionalMessage",
+                "type": "array",
+                "values": [{"type": "string", "value": message}],
+            },
+            {"name": "additionalInformation", "type": "array", "values": []},
+            {"name": "bCCTo", "type": "array", "values": []},
+            {"name": "copyTo", "type": "array", "values": []},
+        ],
+    }
+
+
+def _build_shorthand_entities(
+    args: Namespace,
+    source: FabricElement,
+    *,
+    powerbi_settings: dict[str, Any] | None,
+) -> list[dict[str, Any]]:
+    rule_name = str(args.rule_name).strip()
+    recipients = _resolve_notify_recipients(args)
+    on_each_event = bool(getattr(args, "on_each_event", False))
+    subject_override = getattr(args, "subject", None)
+    headline_override = getattr(args, "headline", None)
+    message_override = getattr(args, "message", None)
+    for flag, val in (
+        ("--subject", subject_override),
+        ("--headline", headline_override),
+        ("--message", message_override),
+    ):
+        if val is not None and (not isinstance(val, str) or not val.strip()):
+            raise _invalid_input(f"{flag} must be a non-empty string.")
+
+    if on_each_event:
+        subject = (
+            subject_override.strip()
+            if isinstance(subject_override, str)
+            else f"Activator alert: {rule_name}"
+        )
+        headline = (
+            headline_override.strip()
+            if isinstance(headline_override, str)
+            else f"{rule_name} triggered"
+        )
+        message_body = (
+            message_override.strip()
+            if isinstance(message_override, str)
+            else f"Rule '{rule_name}' triggered on an incoming event from '{source.path}'."
+        )
+        rule_id = str(uuid.uuid4())
+        return [
+            {
+                "uniqueIdentifier": rule_id,
+                "type": "timeSeriesView-v1",
+                "payload": {
+                    "name": rule_name,
+                    "definition": {
+                        "type": "Rule",
+                        "instance": {
+                            "templateId": "EventTrigger",
+                            "templateVersion": "1.2.4",
+                            "steps": [
+                                {
+                                    "name": "FieldsDefaultsStep",
+                                    "id": str(uuid.uuid4()),
+                                    "rows": [
+                                        {
+                                            "name": "EventSelector",
+                                            "kind": "Event",
+                                            "arguments": [
+                                                {
+                                                    "name": "event",
+                                                    "kind": "EventReference",
+                                                    "type": "complex",
+                                                    "arguments": [
+                                                        {
+                                                            "name": "entityId",
+                                                            "type": "string",
+                                                            "value": _SOURCE_EVENT_PLACEHOLDER,
+                                                        }
+                                                    ],
+                                                }
+                                            ],
+                                        }
+                                    ],
+                                },
+                                {
+                                    "name": "EventDetectStep",
+                                    "id": str(uuid.uuid4()),
+                                    "rows": [
+                                        {
+                                            "name": "OnEveryValue",
+                                            "kind": "OnEveryValue",
+                                            "arguments": [],
+                                        }
+                                    ],
+                                },
+                                {
+                                    "name": "ActStep",
+                                    "id": str(uuid.uuid4()),
+                                    "rows": [
+                                        _build_email_action_row(
+                                            recipients=recipients,
+                                            subject=subject,
+                                            headline=headline,
+                                            message=message_body,
+                                        )
+                                    ],
+                                },
+                            ],
+                        },
+                        "settings": {
+                            "shouldRun": True,
+                            "shouldApplyRuleOnUpdate": False,
+                        },
+                    },
+                },
+            }
+        ]
+
+    default_field = (
+        powerbi_settings["measure_name"]
+        if isinstance(powerbi_settings, dict)
+        and isinstance(powerbi_settings.get("measure_name"), str)
+        else None
+    )
+    field_name, op, threshold = _parse_when_condition(
+        str(args.when),
+        source=source,
+        default_field=default_field,
+    )
+    activator_op = _WHEN_OPERATOR_MAP[op]
+    subject = (
+        subject_override.strip()
+        if isinstance(subject_override, str)
+        else f"Activator alert: {rule_name}"
+    )
+    headline = (
+        headline_override.strip()
+        if isinstance(headline_override, str)
+        else f"{rule_name} ({field_name} {op} {threshold})"
+    )
+    message_body = (
+        message_override.strip()
+        if isinstance(message_override, str)
+        else f"Rule '{rule_name}' triggered because {field_name} {op} {threshold}."
+    )
+    object_id = str(uuid.uuid4())
+    attribute_id = str(uuid.uuid4())
+    rule_id = str(uuid.uuid4())
+    object_name = (
+        source.name.strip()
+        if isinstance(getattr(source, "name", None), str) and source.name.strip()
+        else rule_name
+    )
+    parent_object = {"targetUniqueIdentifier": object_id}
+    return [
+        {
+            "uniqueIdentifier": object_id,
+            "type": "timeSeriesView-v1",
+            "payload": {
+                "name": object_name,
+                "definition": {"type": "Object"},
+            },
+        },
+        {
+            "uniqueIdentifier": attribute_id,
+            "type": "timeSeriesView-v1",
+            "payload": {
+                "name": field_name,
+                "parentObject": copy.deepcopy(parent_object),
+                "definition": {
+                    "type": "Attribute",
+                    "instance": {
+                        "templateId": "BasicEventAttribute",
+                        "templateVersion": "1.2.4",
+                        "steps": [
+                            {
+                                "name": "EventSelectStep",
+                                "id": str(uuid.uuid4()),
+                                "rows": [
+                                    {
+                                        "name": "EventSelector",
+                                        "kind": "Event",
+                                        "arguments": [
+                                            {
+                                                "name": "event",
+                                                "kind": "EventReference",
+                                                "type": "complex",
+                                                "arguments": [
+                                                    {
+                                                        "name": "entityId",
+                                                        "type": "string",
+                                                        "value": _SOURCE_EVENT_PLACEHOLDER,
+                                                    }
+                                                ],
+                                            }
+                                        ],
+                                    },
+                                    {
+                                        "name": "EventFieldSelector",
+                                        "kind": "EventField",
+                                        "arguments": [
+                                            {
+                                                "name": "fieldName",
+                                                "type": "string",
+                                                "value": field_name,
+                                            }
+                                        ],
+                                    },
+                                ],
+                            },
+                            {
+                                "name": "EventComputeStep",
+                                "id": str(uuid.uuid4()),
+                                "rows": [
+                                    {
+                                        "name": "TypeAssertion",
+                                        "kind": "TypeAssertion",
+                                        "arguments": [
+                                            {
+                                                "name": "op",
+                                                "type": "string",
+                                                "value": "Number",
+                                            },
+                                            {
+                                                "name": "format",
+                                                "type": "string",
+                                                "value": "",
+                                            },
+                                        ],
+                                    }
+                                ],
+                            },
+                        ],
+                    },
+                },
+            },
+        },
+        {
+            "uniqueIdentifier": rule_id,
+            "type": "timeSeriesView-v1",
+            "payload": {
+                "name": rule_name,
+                "parentObject": copy.deepcopy(parent_object),
+                "definition": {
+                    "type": "Rule",
+                    "instance": {
+                        "templateId": "AttributeTrigger",
+                        "templateVersion": "1.2.4",
+                        "steps": [
+                            {
+                                "name": "ScalarSelectStep",
+                                "id": str(uuid.uuid4()),
+                                "rows": [
+                                    {
+                                        "name": "AttributeSelector",
+                                        "kind": "Attribute",
+                                        "arguments": [
+                                            {
+                                                "name": "attribute",
+                                                "kind": "AttributeReference",
+                                                "type": "complex",
+                                                "arguments": [
+                                                    {
+                                                        "name": "entityId",
+                                                        "type": "string",
+                                                        "value": attribute_id,
+                                                    }
+                                                ],
+                                            }
+                                        ],
+                                    }
+                                ],
+                            },
+                            {
+                                "name": "ScalarDetectStep",
+                                "id": str(uuid.uuid4()),
+                                "rows": [
+                                    {
+                                        "name": "NumberValueCondition",
+                                        "kind": "NumberValueCondition",
+                                        "arguments": [
+                                            {
+                                                "name": "op",
+                                                "type": "string",
+                                                "value": activator_op,
+                                            },
+                                            {
+                                                "name": "threshold",
+                                                "type": "number",
+                                                "value": threshold,
+                                            },
+                                        ],
+                                    },
+                                    {
+                                        "name": "OccurrenceOption",
+                                        "kind": "EachTime",
+                                        "arguments": [],
+                                    },
+                                ],
+                            },
+                            {
+                                "name": "ActStep",
+                                "id": str(uuid.uuid4()),
+                                "rows": [
+                                    _build_email_action_row(
+                                        recipients=recipients,
+                                        subject=subject,
+                                        headline=headline,
+                                        message=message_body,
+                                    )
+                                ],
+                            },
+                        ],
+                    },
+                    "settings": {
+                        "shouldRun": True,
+                        "shouldApplyRuleOnUpdate": False,
+                    },
+                },
+            },
+        },
+    ]
+
+
+def _resolve_input_entities(
+    args: Namespace,
+    source: FabricElement,
+    *,
+    powerbi_settings: dict[str, Any] | None,
+) -> list[dict[str, Any]]:
+    _validate_rule_input_mode(args)
+    entities_json = getattr(args, "entities_json", None)
+    if entities_json is not None:
+        return decode_instances(_parse_entities_json(entities_json, "create"))
+    return _build_shorthand_entities(args, source, powerbi_settings=powerbi_settings)
+
+
+def _load_report_definition_parts(
+    args: Namespace, report: Item
+) -> list[dict[str, Any]]:
+    req_args = Namespace(**vars(args))
+    req_args.ws_id = report.workspace.id
+    req_args.id = report.id
+    req_args.format = None
+    req_args.item_uri = format_mapping[ItemType.REPORT]
+    response = item_api.get_item_definition(req_args, item_uri=True)
+    document = _response_object(response.text, "Power BI Report definition")
+    definition = document.get("definition")
+    if not isinstance(definition, dict) or not isinstance(
+        definition.get("parts"), list
+    ):
+        raise _invalid_input(
+            f"Report '{report.path}' returned no definition parts; pass --powerbi-query explicitly."
+        )
+    return [part for part in definition["parts"] if isinstance(part, dict)]
+
+
+def _decode_definition_json_part(part: dict[str, Any], label: str) -> dict[str, Any]:
+    payload = part.get("payload")
+    if isinstance(payload, dict):
+        return payload
+    if not isinstance(payload, str):
+        raise _invalid_input(
+            f"Report definition part '{label}' has an invalid payload."
+        )
+    try:
+        decoded = base64.b64decode(payload, validate=True).decode("utf-8")
+        parsed = json.loads(decoded, parse_constant=_reject_non_json_constant)
+    except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as ex:
+        raise _invalid_input(
+            f"Report definition part '{label}' is not valid Base64 JSON."
+        ) from ex
+    if not isinstance(parsed, dict):
+        raise _invalid_input(f"Report definition part '{label}' must be a JSON object.")
+    return parsed
+
+
+def _parse_optional_guid(value: Any) -> str | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        return str(uuid.UUID(value.strip()))
+    except ValueError:
+        return None
+
+
+def _lookup_semantic_model_id(
+    args: Namespace, workspace: Workspace, model_name: str
+) -> str | None:
+    if not workspace.id or not model_name.strip():
+        return None
+    req_args = Namespace(**vars(args))
+    raw_items = _response_value(
+        workspace_api.ls_workspace_items(req_args, workspace.id).text,
+        "workspace item listing",
+    )
+    models = [
+        item
+        for item in raw_items
+        if item.get("type") == str(ItemType.SEMANTIC_MODEL)
+        and isinstance(item.get("id"), str)
+    ]
+    target = model_name.strip()
+    exact = [
+        item
+        for item in models
+        if (item.get("displayName") or item.get("name") or "") == target
+    ]
+    matches = exact or [
+        item
+        for item in models
+        if (item.get("displayName") or item.get("name") or "").lower() == target.lower()
+    ]
+    if len(matches) == 1:
+        return _parse_optional_guid(matches[0].get("id"))
+    return None
+
+
+def _resolve_pbir_dataset_id(
+    args: Namespace, report: Item, pbir_doc: dict[str, Any]
+) -> str | None:
+    dataset_ref = pbir_doc.get("datasetReference")
+    if not isinstance(dataset_ref, dict):
+        return None
+
+    by_connection = dataset_ref.get("byConnection")
+    if isinstance(by_connection, dict):
+        db_guid = _parse_optional_guid(by_connection.get("pbiModelDatabaseName"))
+        if db_guid:
+            return db_guid
+        conn_str = by_connection.get("connectionString")
+        if isinstance(conn_str, str):
+            conn_params: dict[str, str] = {}
+            for segment in conn_str.split(";"):
+                if "=" not in segment:
+                    continue
+                key, value = segment.split("=", 1)
+                conn_params[key.strip().lower()] = value.strip()
+            for key in ("semanticmodelid", "datasetid"):
+                guid = _parse_optional_guid(conn_params.get(key))
+                if guid:
+                    return guid
+            catalog = conn_params.get("initial catalog")
+            if catalog:
+                guid = _lookup_semantic_model_id(args, report.workspace, catalog)
+                if guid:
+                    return guid
+
+    by_path = dataset_ref.get("byPath")
+    if isinstance(by_path, dict):
+        raw_path = by_path.get("path")
+        if isinstance(raw_path, str) and raw_path.strip():
+            normalized_path = raw_path.replace("\\", "/").rstrip("/")
+            leaf = normalized_path.rsplit("/", 1)[-1]
+            suffix = ".semanticmodel"
+            model_name = leaf[: -len(suffix)] if leaf.lower().endswith(suffix) else leaf
+            if model_name:
+                return _lookup_semantic_model_id(args, report.workspace, model_name)
+
+    return None
+
+
+def _derive_powerbi_source_from_report(
+    args: Namespace,
+    report: Item,
+    *,
+    visual_id: str,
+    measure_name: str,
+    page_id: str | None,
+    explicit_dataset_id: str | None,
+) -> tuple[dict[str, Any], dict[str, Any], str, str, str]:
+    parts = _load_report_definition_parts(args, report)
+    pbir_part = next(
+        (part for part in parts if part.get("path") == _PBIR_DEFINITION_PATH),
+        None,
+    )
+    visual_entries: list[tuple[str, str, dict[str, Any]]] = []
+    for part in parts:
+        part_path = part.get("path")
+        if not isinstance(part_path, str):
+            continue
+        match = _PBIR_VISUAL_PATH_RE.match(part_path)
+        if not match:
+            continue
+        visual_entries.append((match.group(1), match.group(2), part))
+
+    if pbir_part is None or not visual_entries:
+        raise _invalid_input(
+            f"Report '{report.path}' does not have a PBIR definition "
+            "(missing definition.pbir or page visual definitions). "
+            "Use a PBIR report or pass --powerbi-query explicitly."
+        )
+
+    pbir_doc = _decode_definition_json_part(pbir_part, _PBIR_DEFINITION_PATH)
+    pbir_dataset_id = _resolve_pbir_dataset_id(args, report, pbir_doc)
+    if explicit_dataset_id is not None:
+        normalized_dataset_id = _parse_optional_guid(explicit_dataset_id)
+        if not normalized_dataset_id:
+            raise _invalid_input("--dataset-id must be a GUID.")
+        if pbir_dataset_id and pbir_dataset_id != normalized_dataset_id:
+            raise _invalid_input(
+                f"--dataset-id '{normalized_dataset_id}' does not match the report's "
+                f"PBIR dataset ID '{pbir_dataset_id}'."
+            )
+    elif pbir_dataset_id:
+        normalized_dataset_id = pbir_dataset_id
+    else:
+        raise _invalid_input(
+            f"Could not resolve a semantic model dataset ID from '{report.path}' "
+            "definition.pbir; pass --dataset-id explicitly."
+        )
+
+    matched_visuals: list[tuple[str, str, dict[str, Any]]] = []
+    available_visuals: list[str] = []
+    for part_page_id, part_visual_id, part in visual_entries:
+        visual_doc = _decode_definition_json_part(
+            part, str(part.get("path") or part_visual_id)
+        )
+        doc_name = visual_doc.get("name")
+        canonical_visual_id = (
+            doc_name.strip()
+            if isinstance(doc_name, str) and doc_name.strip()
+            else part_visual_id
+        )
+        available_visuals.append(f"{part_page_id}/{canonical_visual_id}")
+        if page_id is not None and part_page_id != page_id:
+            continue
+        if part_visual_id == visual_id or canonical_visual_id == visual_id:
+            matched_visuals.append((part_page_id, canonical_visual_id, visual_doc))
+
+    if not matched_visuals:
+        page_note = f" on page '{page_id}'" if page_id else ""
+        available_note = (
+            f" Available visuals: {', '.join(sorted(available_visuals))}."
+            if available_visuals
+            else ""
+        )
+        raise _invalid_input(
+            f"Visual '{visual_id}' was not found{page_note} in report '{report.path}'.{available_note}"
+        )
+    if len(matched_visuals) > 1:
+        pages_text = ", ".join(sorted({entry[0] for entry in matched_visuals}))
+        raise _invalid_input(
+            f"Visual '{visual_id}' appears on multiple pages ({pages_text}) in "
+            f"report '{report.path}'. Specify --page-id to disambiguate."
+        )
+
+    resolved_page_id, resolved_visual_id, visual_doc = matched_visuals[0]
+    visual_body = visual_doc.get("visual")
+    query_state = (
+        visual_body.get("query", {}).get("queryState")
+        if isinstance(visual_body, dict) and isinstance(visual_body.get("query"), dict)
+        else None
+    )
+    if not isinstance(query_state, dict):
+        raise _invalid_input(
+            f"Visual '{resolved_visual_id}' on page '{resolved_page_id}' in "
+            f"'{report.path}' has no queryState projections; pass --powerbi-query explicitly."
+        )
+
+    measure_candidates: list[tuple[str, dict[str, Any], dict[str, str], set[str]]] = []
+    dimensions: list[dict[str, Any]] = []
+    group_by: list[dict[str, str]] = []
+    seen_dimensions: set[tuple[str, str]] = set()
+    available_measures: list[str] = []
+
+    for role_value in query_state.values():
+        if not isinstance(role_value, dict):
+            continue
+        projections = role_value.get("projections")
+        if not isinstance(projections, list):
+            continue
+        for projection in projections:
+            if not isinstance(projection, dict):
+                continue
+            field = projection.get("field")
+            if not isinstance(field, dict):
+                continue
+            aliases: set[str] = set()
+            for alias_key in ("displayName", "nativeQueryRef"):
+                alias_val = projection.get(alias_key)
+                if isinstance(alias_val, str) and alias_val.strip():
+                    aliases.add(alias_val.strip())
+            query_ref = projection.get("queryRef")
+            if isinstance(query_ref, str) and query_ref.strip():
+                aliases.add(query_ref.strip())
+                if "." in query_ref:
+                    aliases.add(query_ref.rsplit(".", 1)[-1].strip())
+
+            measure_obj = field.get("Measure")
+            if isinstance(measure_obj, dict):
+                prop = measure_obj.get("Property")
+                entity = (
+                    measure_obj.get("Expression", {}).get("SourceRef", {}).get("Entity")
+                    if isinstance(measure_obj.get("Expression"), dict)
+                    and isinstance(
+                        measure_obj.get("Expression", {}).get("SourceRef"), dict
+                    )
+                    else None
+                )
+                if (
+                    isinstance(prop, str)
+                    and prop.strip()
+                    and isinstance(entity, str)
+                    and entity.strip()
+                ):
+                    aliases.add(prop.strip())
+                    available_measures.append(prop.strip())
+                    measure_candidates.append(
+                        (
+                            prop.strip(),
+                            {
+                                "Measure": copy.deepcopy(measure_obj),
+                                "Name": prop.strip(),
+                            },
+                            {"measure": prop.strip(), "table": entity.strip()},
+                            aliases,
+                        )
+                    )
+                continue
+
+            agg_obj = field.get("Aggregation")
+            if isinstance(agg_obj, dict):
+                col_expr = (
+                    agg_obj.get("Expression", {}).get("Column")
+                    if isinstance(agg_obj.get("Expression"), dict)
+                    else None
+                )
+                if isinstance(col_expr, dict):
+                    prop = col_expr.get("Property")
+                    entity = (
+                        col_expr.get("Expression", {})
+                        .get("SourceRef", {})
+                        .get("Entity")
+                        if isinstance(col_expr.get("Expression"), dict)
+                        and isinstance(
+                            col_expr.get("Expression", {}).get("SourceRef"), dict
+                        )
+                        else None
+                    )
+                    if (
+                        isinstance(prop, str)
+                        and prop.strip()
+                        and isinstance(entity, str)
+                        and entity.strip()
+                    ):
+                        aliases.add(prop.strip())
+                        raw_display_name = projection.get("displayName")
+                        display_label = (
+                            raw_display_name.strip()
+                            if isinstance(raw_display_name, str)
+                            and raw_display_name.strip()
+                            else prop.strip()
+                        )
+                        available_measures.append(display_label)
+                        measure_candidates.append(
+                            (
+                                display_label,
+                                {
+                                    "Aggregation": copy.deepcopy(agg_obj),
+                                    "Name": display_label,
+                                },
+                                {"measure": display_label, "table": entity.strip()},
+                                aliases,
+                            )
+                        )
+                continue
+
+            col_obj = field.get("Column")
+            if isinstance(col_obj, dict) and projection.get("active") is not False:
+                prop = col_obj.get("Property")
+                entity = (
+                    col_obj.get("Expression", {}).get("SourceRef", {}).get("Entity")
+                    if isinstance(col_obj.get("Expression"), dict)
+                    and isinstance(col_obj.get("Expression", {}).get("SourceRef"), dict)
+                    else None
+                )
+                if (
+                    isinstance(prop, str)
+                    and prop.strip()
+                    and isinstance(entity, str)
+                    and entity.strip()
+                ):
+                    dim_key = (entity.strip(), prop.strip())
+                    if dim_key not in seen_dimensions:
+                        seen_dimensions.add(dim_key)
+                        dimensions.append(
+                            {
+                                "Column": copy.deepcopy(col_obj),
+                                "Name": prop.strip(),
+                            }
+                        )
+                        group_by.append(
+                            {"table": entity.strip(), "column": prop.strip()}
+                        )
+
+    target_measure = measure_name.strip()
+    exact_matches = [item for item in measure_candidates if target_measure in item[3]]
+    matched_measures = exact_matches or [
+        item
+        for item in measure_candidates
+        if any(alias.lower() == target_measure.lower() for alias in item[3])
+    ]
+    if not matched_measures:
+        available_text = (
+            f" Available measures: {', '.join(sorted(set(available_measures)))}."
+            if available_measures
+            else " No Measure or Aggregation projections were found on this visual."
+        )
+        raise _invalid_input(
+            f"Measure '{measure_name}' was not found on visual '{resolved_visual_id}' "
+            f"(page '{resolved_page_id}') in '{report.path}'.{available_text}"
+        )
+    if len(matched_measures) > 1:
+        raise _invalid_input(
+            f"Measure '{measure_name}' matched multiple projections on visual "
+            f"'{resolved_visual_id}' in '{report.path}'; pass --powerbi-query explicitly."
+        )
+
+    canonical_measure, aggregation, metric_entry, _ = matched_measures[0]
+    metric_def_body: dict[str, Any] = {
+        "datasetId": normalized_dataset_id,
+        "aggregation": aggregation,
+    }
+    if dimensions:
+        metric_def_body["dimensions"] = dimensions
+    metric_definition: dict[str, Any] = {
+        "name": canonical_measure,
+        "type": "DatasetMetric",
+        "definition": metric_def_body,
+    }
+    query: dict[str, Any] = {
+        "version": "V1",
+        "provider": {
+            "datasetId": normalized_dataset_id,
+            "metric": copy.deepcopy(metric_definition),
+        },
+        "metrics": [metric_entry],
+    }
+    if group_by:
+        query["groupBy"] = group_by
+
+    return (
+        query,
+        metric_definition,
+        normalized_dataset_id,
+        resolved_page_id,
+        resolved_visual_id,
+    )
+
+
 def _validate_powerbi_source_settings(args: Namespace, report: Item) -> dict[str, Any]:
     if not report.id or not report.workspace.id:
         raise _invalid_input(
             "The Power BI Report path must resolve to a report and workspace ID."
         )
-    query = _parse_json_object(
-        getattr(args, "powerbi_query_json", None), "--powerbi-query"
-    )
-    metric_definition = _parse_json_object(
-        getattr(args, "metric_definition_json", None), "--metric-definition"
-    )
-    dataset_id = getattr(args, "dataset_id", None)
-    if not isinstance(dataset_id, str) or not dataset_id.strip():
-        raise _invalid_input("--dataset-id is required for a Power BI Report source.")
-    try:
-        normalized_dataset_id = str(uuid.UUID(dataset_id))
-    except ValueError as ex:
-        raise _invalid_input("--dataset-id must be a GUID.") from ex
-    page_id = getattr(args, "page_id", None)
-    visual_id = getattr(args, "visual_id", None)
-    measure_name = getattr(args, "measure_name", None)
-    for option, value in (
-        ("--page-id", page_id),
-        ("--visual-id", visual_id),
-        ("--measure-name", measure_name),
-    ):
-        if not isinstance(value, str) or not value.strip():
-            raise _invalid_input(f"{option} is required for a Power BI Report source.")
+    raw_visual_id = getattr(args, "visual_id", None)
+    if not isinstance(raw_visual_id, str) or not raw_visual_id.strip():
+        raise _invalid_input("--visual-id is required for a Power BI Report source.")
+    visual_id = raw_visual_id.strip()
+    raw_measure_name = getattr(args, "measure_name", None)
+    if not isinstance(raw_measure_name, str) or not raw_measure_name.strip():
+        raise _invalid_input("--measure-name is required for a Power BI Report source.")
+    measure_name = raw_measure_name.strip()
 
     interval = getattr(args, "interval", None)
     if (
@@ -1898,6 +2794,90 @@ def _validate_powerbi_source_settings(args: Namespace, report: Item) -> dict[str
         raise _invalid_input(
             "--interval must be an integer from 60 through 86400 seconds."
         )
+
+    raw_query_json = getattr(args, "powerbi_query_json", None)
+    raw_metric_json = getattr(args, "metric_definition_json", None)
+    raw_dataset_id = getattr(args, "dataset_id", None)
+    raw_page_id = getattr(args, "page_id", None)
+    if raw_page_id is not None and (
+        not isinstance(raw_page_id, str) or not raw_page_id.strip()
+    ):
+        raise _invalid_input("--page-id must be a non-empty string.")
+    page_id = raw_page_id.strip() if isinstance(raw_page_id, str) else None
+
+    if raw_query_json is not None:
+        if page_id is None:
+            raise _invalid_input(
+                "--page-id is required when --powerbi-query is specified."
+            )
+        query = _parse_json_object(raw_query_json, "--powerbi-query")
+        provider_obj = query.get("provider")
+        if raw_metric_json is not None:
+            metric_definition = _parse_json_object(
+                raw_metric_json, "--metric-definition"
+            )
+        else:
+            extracted_metric = (
+                provider_obj.get("metric") if isinstance(provider_obj, dict) else None
+            )
+            if not isinstance(extracted_metric, dict):
+                raise _invalid_input(
+                    "--powerbi-query must include a provider.metric object when "
+                    "--metric-definition is omitted."
+                )
+            metric_definition = copy.deepcopy(extracted_metric)
+
+        if raw_dataset_id is not None:
+            if not isinstance(raw_dataset_id, str) or not raw_dataset_id.strip():
+                raise _invalid_input(
+                    "--dataset-id must be a non-empty GUID when specified."
+                )
+            normalized_dataset_id = _parse_optional_guid(raw_dataset_id)
+            if not normalized_dataset_id:
+                raise _invalid_input("--dataset-id must be a GUID.")
+        else:
+            extracted_dataset = (
+                provider_obj.get("datasetId")
+                if isinstance(provider_obj, dict)
+                else None
+            )
+            if not extracted_dataset and isinstance(
+                metric_definition.get("definition"), dict
+            ):
+                extracted_dataset = metric_definition["definition"].get("datasetId")
+            normalized_dataset_id = _parse_optional_guid(extracted_dataset)
+            if not normalized_dataset_id:
+                raise _invalid_input(
+                    "Could not extract a valid GUID datasetId from --powerbi-query "
+                    "or --metric-definition; specify --dataset-id explicitly."
+                )
+        resolved_visual_id = visual_id.strip()
+    else:
+        (
+            query,
+            derived_metric_definition,
+            normalized_dataset_id,
+            page_id,
+            resolved_visual_id,
+        ) = _derive_powerbi_source_from_report(
+            args,
+            report,
+            visual_id=visual_id.strip(),
+            measure_name=measure_name.strip(),
+            page_id=page_id,
+            explicit_dataset_id=(
+                raw_dataset_id.strip()
+                if isinstance(raw_dataset_id, str) and raw_dataset_id.strip()
+                else (raw_dataset_id if raw_dataset_id is not None else None)
+            ),
+        )
+        if raw_metric_json is not None:
+            metric_definition = _parse_json_object(
+                raw_metric_json, "--metric-definition"
+            )
+        else:
+            metric_definition = derived_metric_definition
+
     provider = query.get("provider")
     metric = provider.get("metric") if isinstance(provider, dict) else None
     metric_definition_body = metric_definition.get("definition")
@@ -1993,8 +2973,8 @@ def _validate_powerbi_source_settings(args: Namespace, report: Item) -> dict[str
         "metric_definition": metric_definition,
         "dataset_id": normalized_dataset_id,
         "page_id": page_id,
-        "visual_id": visual_id,
-        "measure_name": measure_name,
+        "visual_id": resolved_visual_id,
+        "measure_name": measure_name.strip(),
         "interval": interval,
         "dimension_value": dimension_value,
         "time_axis_filter_template": time_axis_filter_template,

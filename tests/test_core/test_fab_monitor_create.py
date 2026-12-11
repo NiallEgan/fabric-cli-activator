@@ -1642,3 +1642,648 @@ def test_create_falls_back_to_guid_when_sibling_rule_name_collides(
     )
     assert calls["output"]["data"]["rule_id"] == "rule"
     assert calls["output"]["data"]["monitor_path"] == expected_fallback
+
+
+# ---------------------------------------------------------------------------
+# Power BI auto-extraction, PBIR auto-derivation, and shorthand rule flags
+# ---------------------------------------------------------------------------
+
+
+def _encode_definition_parts(parts: dict[str, dict[str, Any]]) -> str:
+    encoded_parts = [
+        {
+            "path": path,
+            "payload": base64.b64encode(json.dumps(doc).encode("utf-8")).decode(
+                "ascii"
+            ),
+            "payloadType": "InlineBase64",
+        }
+        for path, doc in parts.items()
+    ]
+    return json.dumps({"definition": {"parts": encoded_parts}})
+
+
+def _sample_pbir_report_parts(
+    dataset_id: str,
+    *,
+    by_path: bool = False,
+    duplicate_visual_page: str | None = None,
+) -> dict[str, dict[str, Any]]:
+    if by_path:
+        dataset_ref: dict[str, Any] = {
+            "byPath": {"path": "../OrderMetricsModel.SemanticModel"}
+        }
+    else:
+        dataset_ref = {
+            "byConnection": {
+                "connectionString": (
+                    "Data Source=powerbi://api.powerbi.com/v1.0/myorg/Ws;"
+                    "initial catalog=OrderMetricsModel;"
+                    f"semanticmodelid={dataset_id}"
+                )
+            }
+        }
+    visual_doc: dict[str, Any] = {
+        "name": "pbiActivatorRevenueVisual",
+        "visual": {
+            "visualType": "barChart",
+            "query": {
+                "queryState": {
+                    "Category": {
+                        "projections": [
+                            {
+                                "field": {
+                                    "Column": {
+                                        "Expression": {
+                                            "SourceRef": {"Entity": "Orders"}
+                                        },
+                                        "Property": "Region",
+                                    }
+                                },
+                                "queryRef": "Orders.Region",
+                                "active": True,
+                            }
+                        ]
+                    },
+                    "Y": {
+                        "projections": [
+                            {
+                                "field": {
+                                    "Measure": {
+                                        "Expression": {
+                                            "SourceRef": {"Entity": "Orders"}
+                                        },
+                                        "Property": "Total Revenue",
+                                    }
+                                },
+                                "queryRef": "Orders.Total Revenue",
+                            }
+                        ]
+                    },
+                }
+            },
+        },
+    }
+    parts: dict[str, dict[str, Any]] = {
+        "definition.pbir": {"version": "4.0", "datasetReference": dataset_ref},
+        "definition/pages/pbiActivatorPage/visuals/pbiActivatorRevenueVisual/visual.json": visual_doc,
+    }
+    if duplicate_visual_page:
+        parts[
+            f"definition/pages/{duplicate_visual_page}/visuals/pbiActivatorRevenueVisual/visual.json"
+        ] = copy.deepcopy(visual_doc)
+    return parts
+
+
+def test_powerbi_auto_extracts_metric_definition_and_dataset_id_from_query() -> None:
+    workspace = _workspace("Sales")
+    report = Item(
+        "OrderMetricsReport",
+        "ffffffff-ffff-4fff-8fff-ffffffffffff",
+        workspace,
+        str(ItemType.REPORT),
+    )
+    dataset_id = "52a565e0-cee4-49d6-bba3-86a0efe5b1be"
+    metric_def, query = _powerbi_metric_and_query(dataset_id)
+
+    # Omit both --metric-definition and --dataset-id
+    settings = monitor_create._validate_powerbi_source_settings(
+        Namespace(
+            powerbi_query_json=json.dumps(query),
+            metric_definition_json=None,
+            dataset_id=None,
+            page_id="pbiActivatorPage",
+            visual_id="pbiActivatorRevenueVisual",
+            measure_name="Revenue",
+            interval=3600,
+            dimension_value=None,
+            time_axis_filter_template=None,
+            ingestion_delay=None,
+        ),
+        report,
+    )
+    assert settings["dataset_id"] == dataset_id
+    assert settings["metric_definition"] == metric_def
+    assert settings["query"] == query
+
+    # Explicit mismatched --dataset-id still fails validation
+    with pytest.raises(FabricCLIError) as exc_ds:
+        monitor_create._validate_powerbi_source_settings(
+            Namespace(
+                powerbi_query_json=json.dumps(query),
+                metric_definition_json=None,
+                dataset_id="11111111-1111-4111-8111-111111111111",
+                page_id="pbiActivatorPage",
+                visual_id="pbiActivatorRevenueVisual",
+                measure_name="Revenue",
+                interval=3600,
+                dimension_value=None,
+                time_axis_filter_template=None,
+                ingestion_delay=None,
+            ),
+            report,
+        )
+    assert "must equal --dataset-id" in exc_ds.value.message
+
+    # Explicit mismatched --metric-definition still fails validation
+    other_metric = copy.deepcopy(metric_def)
+    other_metric["name"] = "DifferentMeasure"
+    with pytest.raises(FabricCLIError) as exc_metric:
+        monitor_create._validate_powerbi_source_settings(
+            Namespace(
+                powerbi_query_json=json.dumps(query),
+                metric_definition_json=json.dumps(other_metric),
+                dataset_id=None,
+                page_id="pbiActivatorPage",
+                visual_id="pbiActivatorRevenueVisual",
+                measure_name="Revenue",
+                interval=3600,
+                dimension_value=None,
+                time_axis_filter_template=None,
+                ingestion_delay=None,
+            ),
+            report,
+        )
+    assert "must be identical to the --metric-definition" in exc_metric.value.message
+
+
+def test_powerbi_auto_derives_query_dataset_and_page_from_pbir(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = _workspace("Sales")
+    report = Item(
+        "OrderMetricsReport",
+        "dce85b69-53be-460f-83e3-02a2c5d985ec",
+        workspace,
+        str(ItemType.REPORT),
+    )
+    dataset_id = "52a565e0-cee4-49d6-bba3-86a0efe5b1be"
+    pbir_response = _encode_definition_parts(_sample_pbir_report_parts(dataset_id))
+    monkeypatch.setattr(
+        monitor_create.item_api,
+        "get_item_definition",
+        lambda args, item_uri=False: SimpleNamespace(text=pbir_response),
+    )
+
+    settings = monitor_create._validate_powerbi_source_settings(
+        Namespace(
+            powerbi_query_json=None,
+            metric_definition_json=None,
+            dataset_id=None,
+            page_id=None,
+            visual_id="pbiActivatorRevenueVisual",
+            measure_name="Total Revenue",
+            interval=3600,
+            dimension_value=None,
+            time_axis_filter_template=None,
+            ingestion_delay=None,
+        ),
+        report,
+    )
+    assert settings["dataset_id"] == dataset_id
+    assert settings["page_id"] == "pbiActivatorPage"
+    assert settings["visual_id"] == "pbiActivatorRevenueVisual"
+    assert settings["query"]["version"] == "V1"
+    assert settings["query"]["metrics"] == [
+        {"measure": "Total Revenue", "table": "Orders"}
+    ]
+    assert settings["query"]["groupBy"] == [{"table": "Orders", "column": "Region"}]
+    assert settings["metric_definition"]["type"] == "DatasetMetric"
+    assert settings["metric_definition"]["definition"]["datasetId"] == dataset_id
+    assert settings["metric_definition"]["definition"]["aggregation"] == {
+        "Measure": {
+            "Expression": {"SourceRef": {"Entity": "Orders"}},
+            "Property": "Total Revenue",
+        },
+        "Name": "Total Revenue",
+    }
+    assert settings["metric_definition"]["definition"]["dimensions"] == [
+        {
+            "Column": {
+                "Expression": {"SourceRef": {"Entity": "Orders"}},
+                "Property": "Region",
+            },
+            "Name": "Region",
+        }
+    ]
+    assert settings["query"]["provider"]["metric"] == settings["metric_definition"]
+
+
+def test_powerbi_pbir_by_path_disambiguation_and_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = _workspace("Sales")
+    report = Item(
+        "OrderMetricsReport",
+        "dce85b69-53be-460f-83e3-02a2c5d985ec",
+        workspace,
+        str(ItemType.REPORT),
+    )
+    dataset_id = "52a565e0-cee4-49d6-bba3-86a0efe5b1be"
+
+    # byPath resolves via workspace semantic model lookup
+    by_path_resp = _encode_definition_parts(
+        _sample_pbir_report_parts(dataset_id, by_path=True)
+    )
+    monkeypatch.setattr(
+        monitor_create.item_api,
+        "get_item_definition",
+        lambda args, item_uri=False: SimpleNamespace(text=by_path_resp),
+    )
+    monkeypatch.setattr(
+        monitor_create.workspace_api,
+        "ls_workspace_items",
+        lambda args, ws_id: SimpleNamespace(
+            text=json.dumps(
+                {
+                    "value": [
+                        {
+                            "id": dataset_id,
+                            "type": "SemanticModel",
+                            "displayName": "OrderMetricsModel",
+                        }
+                    ]
+                }
+            )
+        ),
+    )
+    settings = monitor_create._validate_powerbi_source_settings(
+        Namespace(
+            powerbi_query_json=None,
+            metric_definition_json=None,
+            dataset_id=None,
+            page_id=None,
+            visual_id="pbiActivatorRevenueVisual",
+            measure_name="Total Revenue",
+            interval=3600,
+            dimension_value=None,
+            time_axis_filter_template=None,
+            ingestion_delay=None,
+        ),
+        report,
+    )
+    assert settings["dataset_id"] == dataset_id
+
+    # Duplicate visual across pages requires --page-id
+    dup_resp = _encode_definition_parts(
+        _sample_pbir_report_parts(dataset_id, duplicate_visual_page="secondPage")
+    )
+    monkeypatch.setattr(
+        monitor_create.item_api,
+        "get_item_definition",
+        lambda args, item_uri=False: SimpleNamespace(text=dup_resp),
+    )
+    with pytest.raises(FabricCLIError) as exc_ambig:
+        monitor_create._validate_powerbi_source_settings(
+            Namespace(
+                powerbi_query_json=None,
+                metric_definition_json=None,
+                dataset_id=None,
+                page_id=None,
+                visual_id="pbiActivatorRevenueVisual",
+                measure_name="Total Revenue",
+                interval=3600,
+                dimension_value=None,
+                time_axis_filter_template=None,
+                ingestion_delay=None,
+            ),
+            report,
+        )
+    assert "multiple pages" in exc_ambig.value.message
+    assert "--page-id" in exc_ambig.value.message
+
+    # Passing --page-id resolves cleanly
+    disambiguated = monitor_create._validate_powerbi_source_settings(
+        Namespace(
+            powerbi_query_json=None,
+            metric_definition_json=None,
+            dataset_id=None,
+            page_id="secondPage",
+            visual_id="pbiActivatorRevenueVisual",
+            measure_name="Total Revenue",
+            interval=3600,
+            dimension_value=None,
+            time_axis_filter_template=None,
+            ingestion_delay=None,
+        ),
+        report,
+    )
+    assert disambiguated["page_id"] == "secondPage"
+
+    # Unknown measure fails with available measures listed
+    with pytest.raises(FabricCLIError) as exc_measure:
+        monitor_create._validate_powerbi_source_settings(
+            Namespace(
+                powerbi_query_json=None,
+                metric_definition_json=None,
+                dataset_id=None,
+                page_id="pbiActivatorPage",
+                visual_id="pbiActivatorRevenueVisual",
+                measure_name="Nonexistent Measure",
+                interval=3600,
+                dimension_value=None,
+                time_axis_filter_template=None,
+                ingestion_delay=None,
+            ),
+            report,
+        )
+    assert "Total Revenue" in exc_measure.value.message
+
+    # Non-PBIR report fails cleanly
+    non_pbir_resp = _encode_definition_parts({"report.json": {"sections": []}})
+    monkeypatch.setattr(
+        monitor_create.item_api,
+        "get_item_definition",
+        lambda args, item_uri=False: SimpleNamespace(text=non_pbir_resp),
+    )
+    with pytest.raises(FabricCLIError) as exc_non_pbir:
+        monitor_create._validate_powerbi_source_settings(
+            Namespace(
+                powerbi_query_json=None,
+                metric_definition_json=None,
+                dataset_id=None,
+                page_id=None,
+                visual_id="pbiActivatorRevenueVisual",
+                measure_name="Total Revenue",
+                interval=3600,
+                dimension_value=None,
+                time_axis_filter_template=None,
+                ingestion_delay=None,
+            ),
+            report,
+        )
+    assert "PBIR" in exc_non_pbir.value.message
+
+
+def test_shorthand_create_powerbi_report_end_to_end_with_default_upn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = _workspace("Sales")
+    report = Item(
+        "OrderMetricsReport",
+        "dce85b69-53be-460f-83e3-02a2c5d985ec",
+        workspace,
+        str(ItemType.REPORT),
+    )
+    activator = Item(
+        "OrderRevenueAlerts",
+        "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+        workspace,
+        str(ItemType.REFLEX),
+    )
+    dataset_id = "52a565e0-cee4-49d6-bba3-86a0efe5b1be"
+    pbir_resp = _encode_definition_parts(_sample_pbir_report_parts(dataset_id))
+    written: dict[str, Any] = {}
+    output: dict[str, Any] = {}
+
+    monkeypatch.setattr(monitor_create, "_resolve_source", lambda path: report)
+    monkeypatch.setattr(
+        monitor_create.item_api,
+        "get_item_definition",
+        lambda args, item_uri=False: SimpleNamespace(text=pbir_resp),
+    )
+    monkeypatch.setattr(
+        monitor_create,
+        "FabAuth",
+        lambda: SimpleNamespace(
+            get_token_claims=lambda scope, names: {"upn": "alice@contoso.com"}
+        ),
+    )
+    monkeypatch.setattr(
+        monitor_create,
+        "_resolve_or_create_destination",
+        lambda *a, **k: (activator, True),
+    )
+    monkeypatch.setattr(
+        monitor_create, "_create_activator_item", lambda args, item: activator
+    )
+    monkeypatch.setattr(
+        monitor_create,
+        "_write_entities",
+        lambda args, item, parts, entities: written.update(entities=entities),
+    )
+    monkeypatch.setattr(
+        monitor_create.fab_ui,
+        "print_output_format",
+        lambda *a, **k: output.update(k),
+    )
+
+    args = _kql_create_args(
+        [],
+        path="Sales.Workspace/OrderMetricsReport.Report",
+        entities_json=None,
+        query=None,
+        time_field=None,
+        interval=3600,
+        visual_id="pbiActivatorRevenueVisual",
+        measure_name="Total Revenue",
+        rule_name="Total Revenue Drops Below 100",
+        when="< 100",
+        on_each_event=False,
+        notify_emails=None,
+        subject=None,
+        headline=None,
+        message=None,
+    )
+    monitor_create.create_monitor(args)
+
+    entities = written["entities"]
+    decoded = monitor_create.decode_instances(entities)
+    source = next(e for e in decoded if e["type"] == "powerBiSource-v1")
+    attr = next(
+        e
+        for e in decoded
+        if monitor_create._entity_definition(e).get("type") == "Attribute"
+    )
+    rule = next(e for e in decoded if monitor_create._is_rule_entity(e))
+
+    assert source["payload"]["datasetId"] == dataset_id
+    assert source["payload"]["pageId"] == "pbiActivatorPage"
+    assert source["payload"]["visualId"] == "pbiActivatorRevenueVisual"
+    assert source["payload"]["measureName"] == "Total Revenue"
+    assert attr["payload"]["name"] == "Total Revenue"
+    rule_steps = rule["payload"]["definition"]["instance"]["steps"]
+    detect_rows = rule_steps[1]["rows"]
+    assert detect_rows[0]["kind"] == "NumberValueCondition"
+    assert detect_rows[0]["arguments"] == [
+        {"name": "op", "type": "string", "value": "IsLessThan"},
+        {"name": "threshold", "type": "number", "value": 100},
+    ]
+    email_args = {a["name"]: a for a in rule_steps[2]["rows"][0]["arguments"]}
+    assert email_args["sentTo"]["values"] == [
+        {"type": "string", "value": "alice@contoso.com"}
+    ]
+    assert (
+        output["data"]["monitor_path"]
+        == f"{activator.path}/Total Revenue Drops Below 100"
+    )
+    assert output["data"]["state"] == "Running"
+
+
+def test_shorthand_create_kql_and_workspace_event_rules(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # KQL Database with explicit field, custom --notify, --subject, --headline, --message
+    _, target, calls = _patch_kql_create(monkeypatch)
+    kql_args = _kql_create_args(
+        [],
+        entities_json=None,
+        rule_name="OrdersDbHighCpu",
+        when="CpuPercent >= 85.5",
+        on_each_event=False,
+        notify_emails=["ops@contoso.com", "oncall@contoso.com"],
+        subject="Custom CPU Subject",
+        headline="Custom CPU Headline",
+        message="Custom CPU Body",
+    )
+    monitor_create.create_monitor(kql_args)
+    decoded_kql = monitor_create.decode_instances(calls["entities"])
+    rule_kql = next(e for e in decoded_kql if monitor_create._is_rule_entity(e))
+    detect_args = rule_kql["payload"]["definition"]["instance"]["steps"][1]["rows"][0][
+        "arguments"
+    ]
+    assert detect_args == [
+        {"name": "op", "type": "string", "value": "IsGreaterThanOrEqualTo"},
+        {"name": "threshold", "type": "number", "value": 85.5},
+    ]
+    email_args = {
+        a["name"]: a
+        for a in rule_kql["payload"]["definition"]["instance"]["steps"][2]["rows"][0][
+            "arguments"
+        ]
+    }
+    assert email_args["sentTo"]["values"] == [
+        {"type": "string", "value": "ops@contoso.com"},
+        {"type": "string", "value": "oncall@contoso.com"},
+    ]
+    assert email_args["subject"]["values"] == [
+        {"type": "string", "value": "Custom CPU Subject"}
+    ]
+    assert email_args["headline"]["values"] == [
+        {"type": "string", "value": "Custom CPU Headline"}
+    ]
+    assert email_args["optionalMessage"]["values"] == [
+        {"type": "string", "value": "Custom CPU Body"}
+    ]
+    assert calls["output"]["data"]["monitor_path"] == f"{target.path}/OrdersDbHighCpu"
+
+    # KQL without field name in --when fails clearly
+    with pytest.raises(FabricCLIError) as exc_field:
+        monitor_create.create_monitor(
+            _kql_create_args(
+                [],
+                entities_json=None,
+                rule_name="BadKql",
+                when="> 80",
+                on_each_event=False,
+                notify_emails=["ops@contoso.com"],
+            )
+        )
+    assert "must include a field name" in exc_field.value.message
+
+    # Workspace Real-Time Hub with --on-each-event
+    workspace = _workspace()
+    ws_target = Item(
+        "WsAlerts",
+        "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+        workspace,
+        str(ItemType.REFLEX),
+    )
+    ws_written: dict[str, Any] = {}
+    ws_output: dict[str, Any] = {}
+    monkeypatch.setattr(monitor_create, "_resolve_source", lambda path: workspace)
+    monkeypatch.setattr(
+        monitor_create,
+        "FabAuth",
+        lambda: SimpleNamespace(
+            get_tenant_id=lambda: "tenant-id",
+            get_token_claims=lambda scope, names: {"upn": "bob@contoso.com"},
+        ),
+    )
+    monkeypatch.setattr(
+        monitor_create,
+        "_resolve_or_create_destination",
+        lambda *a, **k: (ws_target, True),
+    )
+    monkeypatch.setattr(
+        monitor_create, "_create_activator_item", lambda args, item: ws_target
+    )
+    monkeypatch.setattr(
+        monitor_create,
+        "_write_entities",
+        lambda args, item, parts, entities: ws_written.update(entities=entities),
+    )
+    monkeypatch.setattr(
+        monitor_create.fab_ui,
+        "print_output_format",
+        lambda *a, **k: ws_output.update(k),
+    )
+    monitor_create.create_monitor(
+        _kql_create_args(
+            [],
+            path="Operations.Workspace",
+            entities_json=None,
+            event_types=["Microsoft.Fabric.ItemCreateSucceeded"],
+            query=None,
+            interval=None,
+            time_field=None,
+            rule_name="ItemCreatedAlert",
+            when=None,
+            on_each_event=True,
+            notify_emails=None,
+        )
+    )
+    decoded_ws = monitor_create.decode_instances(ws_written["entities"])
+    rule_ws = next(e for e in decoded_ws if monitor_create._is_rule_entity(e))
+    inst_ws = rule_ws["payload"]["definition"]["instance"]
+    assert inst_ws["templateId"] == "EventTrigger"
+    assert inst_ws["steps"][1]["rows"][0]["kind"] == "OnEveryValue"
+    assert ws_output["data"]["monitor_path"] == f"{ws_target.path}/ItemCreatedAlert"
+
+
+@pytest.mark.parametrize(
+    ("overrides", "expected_error"),
+    [
+        (
+            {"entities_json": "[]", "rule_name": "R", "when": "Cpu > 80"},
+            "Cannot combine <entities-json> with shorthand rule flags",
+        ),
+        (
+            {"entities_json": "[]", "on_each_event": True},
+            "Cannot combine <entities-json> with shorthand rule flags",
+        ),
+        (
+            {
+                "entities_json": None,
+                "rule_name": "R",
+                "when": "Cpu > 80",
+                "on_each_event": True,
+            },
+            "Cannot combine --when with --on-each-event",
+        ),
+        (
+            {
+                "entities_json": None,
+                "rule_name": None,
+                "when": None,
+                "on_each_event": False,
+            },
+            "Provide either shorthand rule flags",
+        ),
+        (
+            {
+                "entities_json": None,
+                "rule_name": None,
+                "when": "Cpu > 80",
+                "on_each_event": False,
+            },
+            "--name is required",
+        ),
+    ],
+)
+def test_shorthand_and_entities_json_mode_validation_errors(
+    overrides: dict[str, Any], expected_error: str
+) -> None:
+    with pytest.raises(FabricCLIError) as exc:
+        monitor_create.create_monitor(_kql_create_args([], **overrides))
+    assert expected_error in exc.value.message
