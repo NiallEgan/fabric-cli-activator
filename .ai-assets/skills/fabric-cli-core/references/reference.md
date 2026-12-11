@@ -815,7 +815,7 @@ Create, discover, and continuously monitor business/data event and alert rules (
 
 ### monitor create - Create a Started Monitor Rule
 
-Creates one Activator monitor rule for a supported Fabric source and always starts it immediately (`shouldRun: true`). Outputs the canonical `monitor_path` (`/<workspace>.Workspace/[<folder>.Folder/]<activator>.Reflex/<ruleId>`) ready to pass into `fab monitor subscribe`.
+Creates one Activator monitor rule for a supported Fabric source and always starts it immediately (`shouldRun: true`). Outputs the canonical `monitor_path` (`/<workspace>.Workspace/[<folder>.Folder/]<activator>.Reflex/<rule-name-or-id>`, using the rule name when path-safe and unique in the Activator or falling back to the rule ID) ready to pass into `fab monitor subscribe`.
 
 ```bash
 # Real-Time Hub workspace events

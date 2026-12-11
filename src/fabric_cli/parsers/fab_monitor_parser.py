@@ -124,7 +124,7 @@ _CREATE_NOTES = [
     "Validates entity references, parentObject links, EmailMessage recipients, and split-identity action bindings locally before writing.",
     "Use --activator <path>.Reflex to reuse an existing Activator or create one at that path; omit --activator to create a new Activator named after the Rule in the source workspace.",
     "Use --dry-run to validate entities and preview the resolved monitor without creating or modifying any Fabric item.",
-    'Output includes the canonical monitor_path (/<workspace>.Workspace/[<folder>.Folder/]<activator>.Reflex/<ruleId>) ready to pass directly into `fab monitor subscribe "<monitor_path>"`.',
+    'Output includes the canonical monitor_path (/<workspace>.Workspace/[<folder>.Folder/]<activator>.Reflex/<rule-name-or-id>, using the rule name when path-safe and unique in the Activator or falling back to the rule ID) ready to pass directly into `fab monitor subscribe "<monitor_path>"`.',
 ]
 
 _LIST_NOTES = [

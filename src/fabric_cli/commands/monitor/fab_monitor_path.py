@@ -5,7 +5,7 @@
 
 import re
 from dataclasses import dataclass
-from typing import Callable, Optional
+from typing import Callable, Iterable, Optional
 
 from fabric_cli.client.fab_api_event import (
     EventAuthError,
@@ -44,6 +44,41 @@ class ResolvedMonitorTarget:
     rule_id: str
     item_path: str
     display_path: str
+
+
+def format_monitor_path(
+    item_path: str,
+    rule_name: Optional[str],
+    rule_id: str,
+    *,
+    sibling_rule_names: Optional[Iterable[Optional[str]]] = None,
+) -> str:
+    """Format canonical `monitor_path` using `rule_name` when safe and unique.
+
+    Uses ``f"{item_path}/{rule_name}"`` when ``rule_name`` is non-empty with no
+    leading/trailing whitespace, path-safe (no ``/`` or ``\\``, does not start
+    with ``.``), and case-insensitively unique among ``sibling_rule_names`` in
+    the same ``.Reflex`` item. Otherwise falls back to ``f"{item_path}/{rule_id}"``.
+    """
+    if (
+        isinstance(rule_name, str)
+        and rule_name
+        and rule_name.strip() == rule_name
+        and "/" not in rule_name
+        and "\\" not in rule_name
+        and not rule_name.startswith(".")
+    ):
+        if sibling_rule_names is None:
+            return f"{item_path}/{rule_name}"
+        target_lower = rule_name.lower()
+        matches = sum(
+            1
+            for sibling in sibling_rule_names
+            if isinstance(sibling, str) and sibling.strip().lower() == target_lower
+        )
+        if matches == 1:
+            return f"{item_path}/{rule_name}"
+    return f"{item_path}/{rule_id}"
 
 
 def split_monitor_path(raw_path: str | list[str]) -> tuple[Optional[str], str]:

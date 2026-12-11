@@ -14,6 +14,7 @@ from fabric_cli.client.fab_api_event import (
     acquire_silent_fabric_token,
 )
 from fabric_cli.commands.monitor import fab_monitor_create as monitor_create
+from fabric_cli.commands.monitor.fab_monitor_path import format_monitor_path
 from fabric_cli.core import fab_constant
 from fabric_cli.core import fab_handle_context as handle_context
 from fabric_cli.core.fab_commands import Command
@@ -106,11 +107,17 @@ def _list_reflex_item_rules(
         )
         return
 
+    sibling_names = [r.name for r in rules]
     rows = [
         {
             "name": r.name,
             "rule_id": r.rule_id,
-            "monitor_path": f"{item.path}/{r.rule_id}",
+            "monitor_path": format_monitor_path(
+                item.path,
+                r.name,
+                r.rule_id,
+                sibling_rule_names=sibling_names,
+            ),
         }
         for r in rules
     ]

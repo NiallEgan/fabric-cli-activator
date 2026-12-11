@@ -9,6 +9,7 @@ import pytest
 
 from fabric_cli.client.fab_api_event import EventTransportClient, PollResult, RuleInfo
 from fabric_cli.commands.monitor.fab_monitor_path import (
+    format_monitor_path,
     resolve_monitor_target,
     resolve_reflex_item,
     split_monitor_path,
@@ -267,3 +268,78 @@ def test_resolve_monitor_target_relative_when_cd_in_reflex_success(
     assert target.workspace_id == WS_ID
     assert target.artifact_id == ACT_ID
     assert target.rule_id == RULE_ID
+
+
+def test_format_monitor_path_uses_unique_safe_name() -> None:
+    item_path = "/MyWs.Workspace/MyAct.Reflex"
+    assert (
+        format_monitor_path(
+            item_path,
+            "OrdersDbHighCpu",
+            RULE_ID,
+            sibling_rule_names=["OrdersDbHighCpu", "LowDiskRule"],
+        )
+        == f"{item_path}/OrdersDbHighCpu"
+    )
+    assert (
+        format_monitor_path(
+            item_path,
+            "Furnace stopped sending",
+            RULE_ID,
+            sibling_rule_names=["Furnace stopped sending"],
+        )
+        == f"{item_path}/Furnace stopped sending"
+    )
+
+
+def test_format_monitor_path_falls_back_on_case_insensitive_duplicates() -> None:
+    item_path = "/MyWs.Workspace/MyAct.Reflex"
+    siblings = ["HighCpu", "highcpu", "UniqueRule"]
+    assert (
+        format_monitor_path(item_path, "HighCpu", RULE_ID, sibling_rule_names=siblings)
+        == f"{item_path}/{RULE_ID}"
+    )
+    assert (
+        format_monitor_path(
+            item_path, "highcpu", RULE_ID_2, sibling_rule_names=siblings
+        )
+        == f"{item_path}/{RULE_ID_2}"
+    )
+    assert (
+        format_monitor_path(
+            item_path, "UniqueRule", RULE_ID, sibling_rule_names=siblings
+        )
+        == f"{item_path}/UniqueRule"
+    )
+
+
+@pytest.mark.parametrize(
+    "unsafe_name",
+    [
+        None,
+        "",
+        "   ",
+        " LeadingSpace",
+        "TrailingSpace ",
+        "CPU/Memory",
+        r"CPU\Memory",
+        ".",
+        "..",
+        ".cursor",
+        ".cursors",
+        ".hidden",
+    ],
+)
+def test_format_monitor_path_falls_back_on_unsafe_or_blank_names(
+    unsafe_name: str | None,
+) -> None:
+    item_path = "/MyWs.Workspace/MyAct.Reflex"
+    assert (
+        format_monitor_path(
+            item_path,
+            unsafe_name,
+            RULE_ID,
+            sibling_rule_names=[unsafe_name, "OtherRule"],
+        )
+        == f"{item_path}/{RULE_ID}"
+    )

@@ -741,10 +741,10 @@ def test_monitor_list_text_and_json_output_success(
         assert "monitor_path" in text_out
         assert "HighCpuRule" in text_out
         assert RULE_ID in text_out
-        assert f"{ITEM_PATH}/{RULE_ID}" in text_out
+        assert f"{ITEM_PATH}/HighCpuRule" in text_out
         assert "LowDiskRule" in text_out
         assert RULE_ID_2 in text_out
-        assert f"{ITEM_PATH}/{RULE_ID_2}" in text_out
+        assert f"{ITEM_PATH}/LowDiskRule" in text_out
 
         # JSON mode
         json_args = Namespace(
@@ -760,14 +760,74 @@ def test_monitor_list_text_and_json_output_success(
             {
                 "name": "HighCpuRule",
                 "rule_id": RULE_ID,
-                "monitor_path": f"{ITEM_PATH}/{RULE_ID}",
+                "monitor_path": f"{ITEM_PATH}/HighCpuRule",
             },
             {
                 "name": "LowDiskRule",
                 "rule_id": RULE_ID_2,
-                "monitor_path": f"{ITEM_PATH}/{RULE_ID_2}",
+                "monitor_path": f"{ITEM_PATH}/LowDiskRule",
             },
         ]
+
+
+def test_monitor_list_falls_back_to_guid_for_duplicate_or_unsafe_rule_names(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    rule_id_3 = "66666666-6666-6666-6666-666666666666"
+    rule_id_4 = "77777777-7777-7777-7777-777777777777"
+    rule_id_5 = "88888888-8888-8888-8888-888888888888"
+    client = _ScriptedEventClient(
+        [],
+        rules=[
+            RuleInfo(rule_id=RULE_ID, name="DupRule"),
+            RuleInfo(rule_id=RULE_ID_2, name="duprule"),
+            RuleInfo(rule_id=rule_id_3, name="CPU/Mem"),
+            RuleInfo(rule_id=rule_id_4, name="   "),
+            RuleInfo(rule_id=rule_id_5, name="CleanRule"),
+        ],
+    )
+    with patch(
+        "fabric_cli.core.fab_handle_context.get_command_context",
+        return_value=_make_reflex_item(),
+    ):
+        monitor_list.list_rules(
+            Namespace(
+                command="monitor",
+                monitor_command="list",
+                path=[ITEM_PATH],
+                output_format="json",
+            ),
+            client=client,
+            token_checker=lambda: "tok",
+        )
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["result"]["data"] == [
+        {
+            "name": "DupRule",
+            "rule_id": RULE_ID,
+            "monitor_path": f"{ITEM_PATH}/{RULE_ID}",
+        },
+        {
+            "name": "duprule",
+            "rule_id": RULE_ID_2,
+            "monitor_path": f"{ITEM_PATH}/{RULE_ID_2}",
+        },
+        {
+            "name": "CPU/Mem",
+            "rule_id": rule_id_3,
+            "monitor_path": f"{ITEM_PATH}/{rule_id_3}",
+        },
+        {
+            "name": "   ",
+            "rule_id": rule_id_4,
+            "monitor_path": f"{ITEM_PATH}/{rule_id_4}",
+        },
+        {
+            "name": "CleanRule",
+            "rule_id": rule_id_5,
+            "monitor_path": f"{ITEM_PATH}/CleanRule",
+        },
+    ]
 
 
 def test_monitor_list_empty_and_auth_error(

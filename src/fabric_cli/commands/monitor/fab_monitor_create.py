@@ -14,6 +14,7 @@ from typing import Any, Iterator
 
 from fabric_cli.client import fab_api_item as item_api
 from fabric_cli.client import fab_api_workspace as workspace_api
+from fabric_cli.commands.monitor.fab_monitor_path import format_monitor_path
 from fabric_cli.core import (
     fab_constant,
     fab_handle_context,
@@ -480,6 +481,34 @@ def find_monitors_for_source(
     return matches
 
 
+def _match_monitor_path(match: dict[str, Any]) -> str:
+    """Format canonical `monitor_path` for a discovered/created monitor match."""
+    rule = match["rule"]
+    rule_id = rule["uniqueIdentifier"]
+    activator: Item = match["activator"]
+    raw_name = _entity_payload(rule).get("name")
+    rule_name = raw_name if isinstance(raw_name, str) else None
+    entities = match.get("entities") or []
+    sibling_names: list[str | None] = [
+        (
+            entity_name
+            if isinstance(
+                (entity_name := _entity_payload(entity).get("name")),
+                str,
+            )
+            else None
+        )
+        for entity in entities
+        if _is_rule_entity(entity)
+    ]
+    return format_monitor_path(
+        activator.path,
+        rule_name,
+        rule_id,
+        sibling_rule_names=sibling_names if sibling_names else [rule_name],
+    )
+
+
 def monitor_list_row(match: dict[str, Any]) -> dict[str, Any]:
     """Build a flat snake_case list row including canonical `monitor_path`."""
     rule_id = match["rule"]["uniqueIdentifier"]
@@ -493,7 +522,7 @@ def monitor_list_row(match: dict[str, Any]) -> dict[str, Any]:
     return {
         "name": match["rule_name"],
         "rule_id": rule_id,
-        "monitor_path": f"{activator.path}/{rule_id}",
+        "monitor_path": _match_monitor_path(match),
         "state": state,
         "source_type": match["source"].get("type"),
         "activator_path": activator.path,
@@ -1460,8 +1489,9 @@ def _monitor_summary(match: dict[str, Any]) -> dict[str, Any]:
     )
     return {
         "id": rule_id,
+        "rule_id": rule_id,
         "name": match["rule_name"],
-        "monitor_path": f"{activator.path}/{rule_id}",
+        "monitor_path": _match_monitor_path(match),
         "state": state,
         "activator": {
             "id": activator.id,

@@ -488,7 +488,8 @@ def test_create_realtime_hub_always_starts_and_emits_monitor_path(
     )
     rule = next(e for e in entities if monitor_create._is_rule_entity(e))
     rule_id = rule["uniqueIdentifier"]
-    expected_monitor_path = f"{target.path}/{rule_id}"
+    rule_name = rule["payload"]["name"]
+    expected_monitor_path = f"{target.path}/{rule_name}"
 
     assert source["payload"]["connection"]["workspaceId"] == workspace.id
     assert source["payload"]["filterSettings"]["eventTypes"] == [
@@ -496,6 +497,8 @@ def test_create_realtime_hub_always_starts_and_emits_monitor_path(
     ]
     assert rule["payload"]["definition"]["settings"]["shouldRun"] is True
     assert output["data"]["state"] == "Running"
+    assert output["data"]["id"] == rule_id
+    assert output["data"]["rule_id"] == rule_id
     assert output["data"]["monitor_path"] == expected_monitor_path
     assert output["data"]["source_type"] == "realTimeHubSource-v1"
     assert output["data"]["source_id"] == source["uniqueIdentifier"]
@@ -512,10 +515,12 @@ def test_create_text_output_includes_canonical_monitor_path_and_subscribe_comman
         _kql_create_args(_per_object_entities(), output_format="text")
     )
 
-    expected_path = "/Operations.Workspace/Sub.Folder/Alerts.Reflex/rule"
+    expected_path = (
+        "/Operations.Workspace/Sub.Folder/Alerts.Reflex/Furnace stopped sending"
+    )
     message = calls["output"]["message"]
     assert calls["output"]["data"] is None
-    assert "Created monitor 'Furnace stopped sending'" in message
+    assert "Created monitor 'Furnace stopped sending' (ID rule)" in message
     assert f"Monitor:   {expected_path}" in message
     assert f"Activator: {target.path} (ID {target.id})" in message
     assert "Source:    kqlSource-v1, every 60s, time field Timestamp" in message
@@ -746,8 +751,9 @@ def test_create_eventstream_provisions_destination_and_starts_rule(
     assert output["data"]["state"] == "Running"
     assert output["data"]["source_type"] == "eventstreamSource-v1"
     assert output["data"]["source_event_id"] == source_event_id
+    assert output["data"]["rule_id"] == rule["uniqueIdentifier"]
     assert (
-        output["data"]["monitor_path"] == f"{activator.path}/{rule['uniqueIdentifier']}"
+        output["data"]["monitor_path"] == f"{activator.path}/{rule['payload']['name']}"
     )
 
 
@@ -899,8 +905,9 @@ def test_create_powerbi_report_validates_and_starts_rule(
     assert rule["payload"]["definition"]["settings"]["shouldRun"] is True
     assert output["data"]["source_type"] == "powerBiSource-v1"
     assert output["data"]["state"] == "Running"
+    assert output["data"]["rule_id"] == rule["uniqueIdentifier"]
     assert (
-        output["data"]["monitor_path"] == f"{activator.path}/{rule['uniqueIdentifier']}"
+        output["data"]["monitor_path"] == f"{activator.path}/{rule['payload']['name']}"
     )
 
 
@@ -954,8 +961,9 @@ def test_create_accepts_source_event_reached_through_split_chain(
     assert not monitor_create._contains_value(calls["entities"], "$sourceEvent")
     data = calls["output"]["data"]
     assert data["id"] == "rule"
+    assert data["rule_id"] == "rule"
     assert data["state"] == "Running"
-    assert data["monitor_path"] == f"{target.path}/rule"
+    assert data["monitor_path"] == f"{target.path}/Furnace stopped sending"
     assert data["summary"]["split"] == [
         {"event": "Furnace events", "fields": ["FurnaceId"], "object": "Furnace"}
     ]
@@ -1010,8 +1018,14 @@ def test_create_dry_run_writes_nothing_and_reports_summary(
     )
     assert calls["creates"] == 0
     assert calls["writes"] == 0
-    assert "Dry run: monitor 'Furnace stopped sending'" in calls["output"]["message"]
-    assert f"Monitor:   {target.path}/rule" in calls["output"]["message"]
+    assert (
+        "Dry run: monitor 'Furnace stopped sending' (ID rule)"
+        in calls["output"]["message"]
+    )
+    assert (
+        f"Monitor:   {target.path}/Furnace stopped sending"
+        in calls["output"]["message"]
+    )
     assert "Subscribe:" not in calls["output"]["message"]
 
     monitor_create.create_monitor(
@@ -1019,7 +1033,11 @@ def test_create_dry_run_writes_nothing_and_reports_summary(
     )
     assert calls["output"]["data"]["dry_run"] is True
     assert calls["output"]["data"]["activator"]["new"] is True
-    assert calls["output"]["data"]["monitor_path"] == f"{target.path}/rule"
+    assert calls["output"]["data"]["rule_id"] == "rule"
+    assert (
+        calls["output"]["data"]["monitor_path"]
+        == f"{target.path}/Furnace stopped sending"
+    )
 
 
 def test_read_back_returns_verified_or_warns(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1047,7 +1065,8 @@ def test_read_back_returns_verified_or_warns(monkeypatch: pytest.MonkeyPatch) ->
     )
     verified = _REAL_READ_BACK(Namespace(), activator, workspace, rule_id, submitted)
     assert verified["verified"] is True
-    assert verified["monitor_path"] == f"{activator.path}/{rule_id}"
+    assert verified["rule_id"] == rule_id
+    assert verified["monitor_path"] == f"{activator.path}/Run pipeline on item creation"
 
     warnings: list[str] = []
     monkeypatch.setattr(
@@ -1173,7 +1192,7 @@ def test_polymorphic_monitor_list_workspace_discovers_all_sources_with_folder_pa
     assert by_name["Run pipeline on item creation"] == {
         "name": "Run pipeline on item creation",
         "rule_id": "11111111-1111-4111-8111-111111111111",
-        "monitor_path": "/Operations.Workspace/WorkspaceAlerts.Reflex/11111111-1111-4111-8111-111111111111",
+        "monitor_path": "/Operations.Workspace/WorkspaceAlerts.Reflex/Run pipeline on item creation",
         "state": "Running",
         "source_type": "realTimeHubSource-v1",
         "activator_path": "/Operations.Workspace/WorkspaceAlerts.Reflex",
@@ -1181,7 +1200,7 @@ def test_polymorphic_monitor_list_workspace_discovers_all_sources_with_folder_pa
     assert by_name["Furnace stopped sending"] == {
         "name": "Furnace stopped sending",
         "rule_id": "rule",
-        "monitor_path": "/Operations.Workspace/Sub.Folder/KqlAlerts.Reflex/rule",
+        "monitor_path": "/Operations.Workspace/Sub.Folder/KqlAlerts.Reflex/Furnace stopped sending",
         "state": "Running",
         "source_type": "kqlSource-v1",
         "activator_path": "/Operations.Workspace/Sub.Folder/KqlAlerts.Reflex",
@@ -1270,7 +1289,10 @@ def test_polymorphic_monitor_list_source_item_filters_to_matching_source(
     rows = payload["result"]["data"]
     assert len(rows) == 1
     assert rows[0]["name"] == "Furnace stopped sending"
-    assert rows[0]["monitor_path"] == "/Operations.Workspace/MatchingAct.Reflex/rule"
+    assert (
+        rows[0]["monitor_path"]
+        == "/Operations.Workspace/MatchingAct.Reflex/Furnace stopped sending"
+    )
 
 
 def test_polymorphic_monitor_list_rejects_unsupported_item_and_reflex_flags(
@@ -1586,3 +1608,37 @@ def test_polymorphic_monitor_list_skips_empty_or_inaccessible_reflex_with_warnin
             token_checker=lambda: "tok",
         )
     assert exc_auth.value.status_code == fab_constant.ERROR_UNAUTHORIZED
+
+
+def test_create_falls_back_to_guid_when_sibling_rule_name_collides(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    existing_sibling = _monitor_entities()[0]
+    existing_sibling["uniqueIdentifier"] = "99999999-9999-4999-8999-999999999999"
+    existing_sibling["payload"]["name"] = "furnace stopped sending"
+    _, target, calls = _patch_kql_create(monkeypatch)
+    monkeypatch.setattr(
+        monitor_create,
+        "_resolve_or_create_destination",
+        lambda *a, **k: (target, False),
+    )
+    monkeypatch.setattr(
+        monitor_create,
+        "_load_entities",
+        lambda args, item: ([copy.deepcopy(existing_sibling)], []),
+    )
+
+    monitor_create.create_monitor(
+        _kql_create_args(_per_object_entities(), output_format="text")
+    )
+
+    expected_fallback = f"{target.path}/rule"
+    message = calls["output"]["message"]
+    assert f"Monitor:   {expected_fallback}" in message
+    assert f'Subscribe: fab monitor subscribe "{expected_fallback}"' in message
+
+    monitor_create.create_monitor(
+        _kql_create_args(_per_object_entities(), output_format="json")
+    )
+    assert calls["output"]["data"]["rule_id"] == "rule"
+    assert calls["output"]["data"]["monitor_path"] == expected_fallback
