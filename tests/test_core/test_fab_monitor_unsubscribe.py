@@ -236,7 +236,7 @@ def test_unsubscribe_poll_stops_active_local_poller_and_removes_cursor(
             path=[RULE_PATH],
             poll=True,
             push=False,
-            poll_mode="one-time",
+            follow=False,
             max_events=50,
             consumer="default",
             start_from=None,

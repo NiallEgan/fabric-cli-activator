@@ -829,14 +829,15 @@ fab monitor create "Workspace.Workspace/Telemetry.KQLDatabase" --query "Telemetr
 # Real-Time Hub workspace events (shorthand per-event trigger)
 fab monitor create "Workspace.Workspace" --event-type Microsoft.Fabric.ItemCreateSucceeded --name "Item Created" --on-each-event [--event-group-type Microsoft.Fabric.WorkspaceEvents] [--activator "Workspace.Workspace/Alerts.Reflex"] [--dry-run] [--json]
 
-# Eventstream (shorthand or advanced <entities-json>)
+# Eventstream (shorthand sustained threshold, per-event, or advanced <entities-json>)
+fab monitor create "Workspace.Workspace/Events.Eventstream" --name "Sustained Angry Ratio" --when "angry_to_like_ratio >= 1" --for 20m [--eventstream-stream MainStream] [--activator "Workspace.Workspace/Alerts.Reflex"] [--dry-run] [--json]
 fab monitor create "Workspace.Workspace/Events.Eventstream" --name "Stream Alert" --on-each-event [--eventstream-stream MainStream] [--activator "Workspace.Workspace/Alerts.Reflex"] [--dry-run] [--json]
 
 # Advanced: inline <entities-json> for custom split/action graphs (or explicit --powerbi-query)
 fab monitor create "Workspace.Workspace/Revenue.Report" '<entities-json>' --powerbi-query '<query-json>' --page-id <page> --visual-id <visual> --measure-name <measure> --interval 300 [--metric-definition '<metric-json>'] [--dataset-id <guid>] [--dry-run] [--json]
 ```
 
-- **Shorthand flags**: pass `--name` with `--when "<op> <value>"` (uses `--measure-name` for `.Report`) or `--when "<field> <op> <value>"` (`<`, `<=`, `>`, `>=`, `==`, `!=`), or `--on-each-event`. `--notify <email>` defaults to the signed-in user's email; override copy with `--subject`, `--headline`, and `--message`.
+- **Shorthand flags**: pass `--name` with `--when "<op> <value>"` (uses `--measure-name` for `.Report`) or `--when "<field> <op> <value>"` (`<`, `<=`, `>`, `>=`, `==`, `!=`), optionally paired with `--for <duration>` (e.g. `30s`, `20m`, `1h30m`, `2d`, or `PT20M`) to require the condition to remain true for a sustained period, or `--on-each-event`. `--notify <email>` defaults to the signed-in user's email; override copy with `--subject`, `--headline`, and `--message`.
 - **Power BI auto-derivation**: omitting `--powerbi-query` automatically extracts `datasetId`, `pageId`, `query`, and `metricDefinition` from the report's PBIR definition (`definition.pbir` + `visual.json`). When `--powerbi-query` is passed, `--metric-definition` and `--dataset-id` are auto-extracted unless supplied explicitly.
 - **Advanced `<entities-json>`**: supply an inline JSON array of downstream Rule, view, and action entities reaching `"$sourceEvent"` directly or via a `SplitEvent`/attribute chain (cannot be combined with shorthand flags).
 - Validates entity references, `parentObject` links, `EmailMessage` recipients, and split-identity bindings locally before writing, then reads back the persisted definition to verify.
@@ -860,7 +861,7 @@ fab monitor list "Workspace.Workspace/Telemetry.KQLDatabase" [--search-workspace
 ### monitor subscribe - Subscribe to Rule or Business Event Activation Events
 
 ```bash
-# Standard continuous monitoring (omit --poll/--poll-mode/--start-from/--no-cursor):
+# Standard continuous monitoring (omit --poll/-f/--follow/--start-from/--no-cursor):
 # waits for the next batch, prints normalized NDJSON, saves cursor, exits 0;
 # immediately re-run the same command in a background async shell after handling each batch.
 fab monitor subscribe "Workspace.Workspace/MyAlerts.Reflex/<rule-name-or-id>"
@@ -872,8 +873,8 @@ fab monitor subscribe "Workspace.Workspace/Orders.EventSchemaSet/OrderDelayed" [
 # Advanced: historical replay from a UTC timestamp or raw verbatim server columns
 fab monitor subscribe "Workspace.Workspace/MyAlerts.Reflex/<rule-name-or-id>" --consumer triage --start-from 2026-01-15T10:00:00Z --max-events 25 [--raw]
 
-# Advanced: continuous streaming (ONLY for hosts with a dedicated streaming stdout Monitor tool)
-fab monitor subscribe "Workspace.Workspace/MyAlerts.Reflex/<rule-name-or-id>" --poll-mode stream
+# Follow mode (Unix tail -f): stream continuously for interactive tailing or hosts with a dedicated streaming stdout Monitor tool
+fab monitor subscribe "Workspace.Workspace/MyAlerts.Reflex/<rule-name-or-id>" -f
 ```
 
 ### monitor unsubscribe - Stop Poller and Tear Down Subscription

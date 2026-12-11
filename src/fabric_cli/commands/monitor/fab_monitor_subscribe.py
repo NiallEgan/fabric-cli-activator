@@ -227,12 +227,12 @@ def run_subscribe(
     err = stderr if stderr is not None else sys.stderr
 
     use_push: bool = bool(getattr(args, "push", False))
-    explicit_poll_mode: Optional[str] = getattr(args, "poll_mode", None)
+    follow: bool = bool(getattr(args, "follow", False))
 
     if use_push:
-        if explicit_poll_mode is not None:
+        if follow:
             _write_stderr(
-                f"[{fab_constant.ERROR_INVALID_INPUT}] {ErrorMessages.Monitor.poll_mode_requires_poll()}",
+                f"[{fab_constant.ERROR_INVALID_INPUT}] {ErrorMessages.Monitor.follow_requires_poll()}",
                 err,
             )
             return fab_constant.EXIT_CODE_CANCELLED_OR_MISUSE_BUILTINS
@@ -242,7 +242,6 @@ def run_subscribe(
         )
         return fab_constant.EXIT_CODE_CANCELLED_OR_MISUSE_BUILTINS
 
-    poll_mode: str = explicit_poll_mode or "one-time"
     max_events: int = getattr(args, "max_events", 50)
     consumer: str = getattr(args, "consumer", "default")
     start_from: Optional[str] = getattr(args, "start_from", None)
@@ -437,7 +436,7 @@ def run_subscribe(
                         if result.cursor is not None:
                             current_cursor = result.cursor
 
-                        if poll_mode == "one-time":
+                        if not follow:
                             return fab_constant.EXIT_CODE_SUCCESS
                     else:
                         if not no_cursor and result.cursor is not None:

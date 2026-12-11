@@ -2253,6 +2253,10 @@ def test_shorthand_create_kql_and_workspace_event_rules(
             "Cannot combine <entities-json> with shorthand rule flags",
         ),
         (
+            {"entities_json": "[]", "sustained_for": "20m"},
+            "Cannot combine <entities-json> with shorthand rule flags",
+        ),
+        (
             {
                 "entities_json": None,
                 "rule_name": "R",
@@ -2264,11 +2268,41 @@ def test_shorthand_create_kql_and_workspace_event_rules(
         (
             {
                 "entities_json": None,
+                "rule_name": "R",
+                "when": None,
+                "on_each_event": True,
+                "sustained_for": "20m",
+            },
+            "Cannot combine --for with --on-each-event",
+        ),
+        (
+            {
+                "entities_json": None,
+                "rule_name": "R",
+                "when": None,
+                "on_each_event": False,
+                "sustained_for": "20m",
+            },
+            "--for requires --when",
+        ),
+        (
+            {
+                "entities_json": None,
                 "rule_name": None,
                 "when": None,
                 "on_each_event": False,
             },
             "Provide either shorthand rule flags",
+        ),
+        (
+            {
+                "entities_json": None,
+                "rule_name": "R",
+                "when": "Cpu > 80",
+                "on_each_event": False,
+                "sustained_for": "0s",
+            },
+            "Duration must be at least 1 second",
         ),
         (
             {
@@ -2287,3 +2321,165 @@ def test_shorthand_and_entities_json_mode_validation_errors(
     with pytest.raises(FabricCLIError) as exc:
         monitor_create.create_monitor(_kql_create_args([], **overrides))
     assert expected_error in exc.value.message
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected_ms"),
+    [
+        ("30s", 30_000),
+        ("1m", 60_000),
+        ("5m", 300_000),
+        ("20m", 1_200_000),
+        ("1h", 3_600_000),
+        ("1h30m", 5_400_000),
+        ("2d", 172_800_000),
+        ("1d2h3m4s", 93_784_000),
+        ("PT20M", 1_200_000),
+        ("PT1H30M", 5_400_000),
+        ("P1DT12H", 129_600_000),
+    ],
+)
+def test_parse_sustained_duration_ms_valid_variants(raw: str, expected_ms: int) -> None:
+    assert monitor_create._parse_sustained_duration_ms(raw) == expected_ms
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        "",
+        "   ",
+        "0s",
+        "0m",
+        "0h",
+        "-5m",
+        "-20m",
+        "20",
+        "20ms",
+        "20x",
+        "1.5m",
+        "P",
+        "PT",
+        "P1DT",
+        "PT0S",
+        "PT-5M",
+    ],
+)
+def test_parse_sustained_duration_ms_rejects_invalid_and_non_positive(
+    invalid: str,
+) -> None:
+    with pytest.raises(FabricCLIError) as exc:
+        monitor_create._parse_sustained_duration_ms(invalid)
+    assert exc.value.status_code == fab_constant.ERROR_INVALID_INPUT
+
+
+def test_shorthand_create_with_for_emits_sustained_period_option_and_default_copy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, target, calls = _patch_kql_create(monkeypatch)
+    args = _kql_create_args(
+        [],
+        entities_json=None,
+        rule_name="Sustained Angry Ratio",
+        when="angry_to_like_ratio >= 1",
+        sustained_for="20m",
+        on_each_event=False,
+        notify_emails=["ops@contoso.com"],
+    )
+    monitor_create.create_monitor(args)
+
+    decoded = monitor_create.decode_instances(calls["entities"])
+    rule = next(e for e in decoded if monitor_create._is_rule_entity(e))
+    steps = rule["payload"]["definition"]["instance"]["steps"]
+    detect_rows = steps[1]["rows"]
+    assert detect_rows == [
+        {
+            "name": "NumberValueCondition",
+            "kind": "NumberValueCondition",
+            "arguments": [
+                {"name": "op", "type": "string", "value": "IsGreaterThanOrEqualTo"},
+                {"name": "threshold", "type": "number", "value": 1},
+            ],
+        },
+        {
+            "name": "SustainedPeriodOption",
+            "kind": "SustainedPeriodOption",
+            "arguments": [
+                {"name": "period", "type": "timeSpan", "value": 1_200_000},
+            ],
+        },
+    ]
+    assert all(row.get("name") != "OccurrenceOption" for row in detect_rows)
+    email_args = {a["name"]: a for a in steps[2]["rows"][0]["arguments"]}
+    assert email_args["headline"]["values"] == [
+        {
+            "type": "string",
+            "value": "Sustained Angry Ratio (angry_to_like_ratio >= 1 for 20m)",
+        }
+    ]
+    assert email_args["optionalMessage"]["values"] == [
+        {
+            "type": "string",
+            "value": "Rule 'Sustained Angry Ratio' triggered because angry_to_like_ratio >= 1 for 20m.",
+        }
+    ]
+    assert (
+        calls["output"]["data"]["monitor_path"]
+        == f"{target.path}/Sustained Angry Ratio"
+    )
+    assert (
+        "SustainedPeriodOption(period=20m)"
+        in calls["output"]["data"]["summary"]["condition"]
+    )
+
+    # Explicit --headline and --message override the default sustained copy
+    monitor_create.create_monitor(
+        _kql_create_args(
+            [],
+            entities_json=None,
+            rule_name="Sustained Angry Ratio",
+            when="angry_to_like_ratio >= 1",
+            sustained_for="20m",
+            on_each_event=False,
+            notify_emails=["ops@contoso.com"],
+            headline="Custom Headline",
+            message="Custom Body",
+        )
+    )
+    decoded_custom = monitor_create.decode_instances(calls["entities"])
+    rule_custom = next(e for e in decoded_custom if monitor_create._is_rule_entity(e))
+    custom_email_args = {
+        a["name"]: a
+        for a in rule_custom["payload"]["definition"]["instance"]["steps"][2]["rows"][
+            0
+        ]["arguments"]
+    }
+    assert custom_email_args["headline"]["values"] == [
+        {"type": "string", "value": "Custom Headline"}
+    ]
+    assert custom_email_args["optionalMessage"]["values"] == [
+        {"type": "string", "value": "Custom Body"}
+    ]
+
+
+def test_shorthand_create_with_for_dry_run_succeeds_cleanly(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, _, calls = _patch_kql_create(monkeypatch)
+    args = _kql_create_args(
+        [],
+        entities_json=None,
+        output_format="text",
+        rule_name="Sustained Angry Ratio",
+        when="angry_to_like_ratio >= 1",
+        sustained_for="20m",
+        on_each_event=False,
+        notify_emails=["ops@contoso.com"],
+        dry_run=True,
+    )
+    monitor_create.create_monitor(args)
+
+    assert "entities" not in calls
+    assert calls["output"]["data"] is None
+    message = calls["output"]["message"]
+    assert "Dry run: monitor 'Sustained Angry Ratio'" in message
+    assert "SustainedPeriodOption(period=20m)" in message

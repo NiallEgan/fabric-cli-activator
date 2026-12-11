@@ -25,25 +25,27 @@ commands = {
 
 _SUBSCRIBE_EPILOG = (
     'Standard invocation: Run bare `fab monitor subscribe "<path>"` in an async/background shell. '
-    "Omit --poll, --poll-mode, --start-from, and --no-cursor for standard continuous monitoring - "
-    "the defaults already use --poll --poll-mode one-time, start from now, and persist the local "
-    "cursor automatically so nothing is missed between turns. "
+    "Omit --poll, -f/--follow, --start-from, and --no-cursor for standard continuous monitoring - "
+    "the defaults already poll, wait for the next alert batch, start from now, persist the local "
+    "cursor automatically, and exit 0 so nothing is missed between turns. "
     "Continuous monitoring (re-subscribe rule): "
-    "In the default one-time mode, `fab monitor subscribe` persists the initial baseline cursor if "
+    "By default (without -f/--follow), `fab monitor subscribe` persists the initial baseline cursor if "
     "none exists, waits indefinitely until a non-empty alert batch arrives, flushes compact NDJSON "
     "to stdout, persists the updated cursor, and exits 0. "
     "For async/background shell hosts that notify only on process exit "
-    '(e.g. GitHub Copilot CLI bash/powershell with mode="async"), do NOT pass `--poll-mode stream` '
+    '(e.g. GitHub Copilot CLI bash/powershell with mode="async"), do NOT pass `-f` / `--follow` '
     "(it never exits and will NEVER wake you), and do NOT call read_bash/read_powershell in a polling "
     "loop. Let the command wait until exit 0 notifies you, read stdout, handle the alert batch, and "
     "when the user wants ongoing/continuous monitoring, ALWAYS immediately re-run the same bare "
     '`fab monitor subscribe "<path>"` in a background async shell (do not use --no-cursor and do not '
     "stop after the first firing; pass the same --consumer if you used one). "
-    "Streaming mode (advanced): "
-    "ONLY pass `--poll-mode stream` if your host has a dedicated streaming stdout monitor tool "
-    "(e.g. Claude Code's Monitor tool) that pushes each stdout line into chat while the process stays running. "
+    "Follow / streaming mode (advanced): "
+    "ONLY pass `-f` / `--follow` (Unix `tail -f` semantics) for interactive terminal tailing or if your "
+    "host has a dedicated streaming stdout monitor tool (e.g. Claude Code's Monitor tool) that pushes "
+    "each stdout line into chat while the process stays running. "
     "Delivery & advanced flags: "
-    "--poll is the default delivery mode; --push is reserved for future webhook delivery and is not yet implemented. "
+    "--poll is the default delivery mode; --push is reserved for future webhook delivery and is not yet "
+    "implemented (-f/--follow cannot be combined with --push). "
     "--start-from (historical replay) and --no-cursor (ephemeral one-off check) are optional advanced flags "
     "and should be omitted during standard continuous monitoring. "
     "Output: "
@@ -56,7 +58,7 @@ _SUBSCRIBE_EPILOG = (
     "standard `fab` filesystem commands at `<path>/.cursor` (default consumer) and `<path>/.cursors/<consumer>` "
     "(`fab get`, `fab exists`, `fab set -q cursor -i <value|previous>`, `fab rm -f`, `fab cp`). "
     "Exit codes: "
-    "0 = success (events emitted in one-time mode); "
+    "0 = success (events emitted in default wait-for-next-batch mode); "
     "2 = terminal error (invalid/missing ruleId path, --push not implemented, 403/404, cursor lock conflict, "
     "or HistoryExpired -32026; saved cursors are never auto-reset - run `fab rm <path>/.cursor -f` explicitly); "
     "4 = silent authentication failed or expired (run `fab auth login`); "
@@ -66,11 +68,11 @@ _SUBSCRIBE_EPILOG = (
 )
 
 _SUBSCRIBE_NOTES = [
-    'Standard invocation: Run bare `fab monitor subscribe "<path>"`. Omit --poll, --poll-mode, --start-from, and --no-cursor for standard continuous monitoring - the defaults already use --poll --poll-mode one-time, start from now, and persist the local cursor automatically so nothing is missed between turns.',
+    'Standard invocation: Run bare `fab monitor subscribe "<path>"`. Omit --poll, -f/--follow, --start-from, and --no-cursor for standard continuous monitoring - the defaults already poll, wait for the next alert batch, start from now, persist the local cursor automatically, and exit 0 so nothing is missed between turns.',
     'Continuous monitoring (re-subscribe rule): When the user wants ongoing/continuous monitoring on async/background shell hosts (e.g. GitHub Copilot CLI bash/powershell with mode="async"), ALWAYS immediately re-run the same bare `fab monitor subscribe "<path>"` in a background async shell right after handling each alert batch (do not use --no-cursor, do not stop after the first firing, and do not poll with read_bash/read_powershell).',
-    "Streaming mode (advanced): ONLY pass --poll-mode stream if your host has a dedicated streaming stdout monitor tool (e.g. Claude Code's Monitor tool) that pushes each stdout line into chat while the process stays running; `--poll-mode stream` never exits and will NEVER wake async/background shell hosts.",
+    "Follow / streaming mode (advanced): ONLY pass -f / --follow (Unix `tail -f` semantics) for interactive terminal tailing or if your host has a dedicated streaming stdout monitor tool (e.g. Claude Code's Monitor tool) that pushes each stdout line into chat while the process stays running; `-f`/`--follow` never exits and will NEVER wake async/background shell hosts.",
     "Path must target a specific Activator rule (<workspace>.Workspace/[<folder>.Folder/]<item>.Reflex/<ruleId-or-name>) or Business Event (<workspace>.Workspace/[<folder>.Folder/]<item>.EventSchemaSet/<eventTypeName>). For Business Events, subscribe automatically provisions or reuses a started pass-through rule in the workspace's managed Activator (_FabEventSubscriptions.Reflex, or --activator <path>.Reflex) — no manual `fab monitor create` step is needed.",
-    "Delivery & optional advanced flags: --poll (default) polls Fabric; --push is reserved for future webhook delivery and currently exits with code 2 (--poll-mode cannot be combined with --push). --start-from (historical replay) and --no-cursor (ephemeral one-off check) are optional advanced flags.",
+    "Delivery & optional advanced flags: --poll (default) polls Fabric; --push is reserved for future webhook delivery and currently exits with code 2 (-f/--follow cannot be combined with --push). --start-from (historical replay) and --no-cursor (ephemeral one-off check) are optional advanced flags.",
     "Output contract: stdout emits strictly compact NDJSON (one normalized JSON object per line with rule, timestamp, action, and data; pass --raw to emit verbatim server columns), flushed immediately and silent on empty polls; all logs, retries, and errors go to stderr.",
     "Exit codes: 0 = success, 2 = terminal error (invalid path, --push not implemented, 403/404, cursor lock conflict, HistoryExpired -32026), 4 = silent auth failed (run `fab auth login`), 130 = interrupted.",
     "Cursor persistence: stored locally on this machine under ~/.config/fab/monitor/<workspaceId>/<artifactId>/<ruleId>/<consumer>.json (never written remotely to Fabric) and accessible via standard filesystem commands at <path>/.cursor (default) or <path>/.cursors/<consumer> (`fab get`, `fab set -q cursor -i <value|previous>`, `fab rm <path>/.cursor -f`, `fab cp`). HistoryExpired (-32026) never auto-resets the saved cursor; run `fab rm <path>/.cursor -f` explicitly.",
@@ -112,7 +114,8 @@ _CREATE_EPILOG = (
     "--visual-id, --measure-name, and --interval — auto-deriving datasetId, pageId, query, and "
     "metricDefinition from the report's PBIR definition when --powerbi-query is omitted). "
     "Define the rule either with high-level shorthand flags (--name plus --when '<op> <value>' or "
-    "'<field> <op> <value>', or --on-each-event; --notify defaults to the signed-in user's email) "
+    "'<field> <op> <value>', optionally with --for <duration> for a sustained condition, "
+    "or --on-each-event; --notify defaults to the signed-in user's email) "
     "or with an advanced inline <entities-json> array reaching '$sourceEvent' directly or through a "
     "SplitEvent/attribute chain. Create validates entity references and action bindings locally, "
     "always creates the rule in started/running mode (shouldRun: true), reads the persisted definition "
@@ -122,7 +125,7 @@ _CREATE_EPILOG = (
 
 _CREATE_NOTES = [
     "Always creates the monitor rule in started/running mode (shouldRun: true).",
-    "Shorthand rule syntax (recommended): omit <entities-json> and pass --name with --when '<op> <value>' (or '<field> <op> <value>' for <, <=, >, >=, ==, !=) or --on-each-event. --notify defaults to the signed-in user's email; override text with --subject, --headline, and --message.",
+    "Shorthand rule syntax (recommended): omit <entities-json> and pass --name with --when '<op> <value>' (or '<field> <op> <value>' for <, <=, >, >=, ==, !=), optionally with --for <duration> (e.g. 30s, 20m, 1h30m, 2d, or PT20M) to require the condition to remain true for a sustained period, or --on-each-event. --notify defaults to the signed-in user's email; override text with --subject, --headline, and --message.",
     "Supported sources: <workspace>.Workspace (Real-Time Hub workspace events via --event-type), .KQLDatabase (--query, --interval, and --time-field or --snapshot), .Eventstream (optional --eventstream-stream), and .Report (--visual-id, --measure-name, --interval; auto-derives datasetId, pageId, query, and metricDefinition from PBIR definition, or extracts metricDefinition/datasetId from --powerbi-query when supplied).",
     "Advanced entity syntax: pass an inline <entities-json> array of downstream Rule, view, and action entities reaching '$sourceEvent' directly or through a SplitEvent/attribute chain (cannot be combined with --name/--when/--on-each-event).",
     "Validates entity references, parentObject links, EmailMessage recipients, and split-identity action bindings locally before writing.",
@@ -180,6 +183,15 @@ def _add_shorthand_rule_arguments(parser) -> None:
         help=(
             "Numeric threshold condition: '<op> <value>' (uses --measure-name for .Report) "
             "or '<field> <op> <value>' with <, <=, >, >=, ==, !=."
+        ),
+    )
+    parser.add_argument(
+        "--for",
+        dest="sustained_for",
+        metavar="<duration>",
+        help=(
+            "Require the --when condition to remain true for a sustained duration "
+            "before triggering (e.g. '30s', '5m', '20m', '1h', '1h30m', '2d', or 'PT20M')."
         ),
     )
     parser.add_argument(
@@ -263,8 +275,8 @@ def register_parser(subparsers: _SubParsersAction) -> None:
     create_examples = [
         "# create a Power BI Report monitor using PBIR auto-derivation and shorthand flags",
         '$ monitor create Sales.Workspace/OrderMetricsReport.Report --visual-id pbiActivatorRevenueVisual --measure-name "Total Revenue" --name "Total Revenue Drops Below 100" --when "< 100" --interval 3600\n',
-        "# create a KQL Database threshold monitor with shorthand flags",
-        '$ monitor create Operations.Workspace/Telemetry.KQLDatabase --query "Telemetry | project Timestamp, CpuPercent" --interval 300 --time-field Timestamp --name "High CPU" --when "CpuPercent > 80"\n',
+        "# create a KQL Database sustained threshold monitor with shorthand flags",
+        '$ monitor create Operations.Workspace/Telemetry.KQLDatabase --query "Telemetry | project Timestamp, CpuPercent" --interval 300 --time-field Timestamp --name "High CPU" --when "CpuPercent > 80" --for 20m\n',
         "# create a Real-Time Hub workspace event monitor firing on every event",
         '$ monitor create Operations.Workspace --event-type Microsoft.Fabric.ItemCreateSucceeded --name "Item Created" --on-each-event\n',
         "# advanced: supply an inline <entities-json> array for custom split/action graphs",
@@ -327,12 +339,12 @@ def register_parser(subparsers: _SubParsersAction) -> None:
 
     # Subcommand: `monitor subscribe`
     subscribe_examples = [
-        "# standard continuous monitoring in an async/background shell (omit --poll/--poll-mode/--start-from/--no-cursor; re-run the same command after each batch)",
+        "# standard continuous monitoring in an async/background shell (omit --poll/-f/--follow/--start-from/--no-cursor; re-run the same command after each batch)",
         '$ monitor subscribe "MyWs.Workspace/Sub.Folder/MyAlerts.Reflex/HighCpuRule"\n',
         "# one-step Business Event subscription on an .EventSchemaSet (auto-creates/reuses a managed pass-through Activator rule)",
         '$ monitor subscribe "MyWs.Workspace/Orders.EventSchemaSet/OrderDelayed"\n',
-        "# advanced: stream continuously ONLY when your host has a dedicated streaming stdout Monitor tool (e.g. Claude Code Monitor)",
-        '$ monitor subscribe "MyWs.Workspace/MyAlerts.Reflex/11111111-2222-3333-4444-555555555555" --poll-mode stream\n',
+        "# follow mode (Unix tail -f): stream continuously for interactive tailing or a dedicated streaming stdout Monitor tool (e.g. Claude Code Monitor)",
+        '$ monitor subscribe "MyWs.Workspace/MyAlerts.Reflex/11111111-2222-3333-4444-555555555555" -f\n',
         "# advanced: historical replay from a UTC timestamp with a named consumer",
         '$ monitor subscribe "MyWs.Workspace/MyAlerts.Reflex/11111111-2222-3333-4444-555555555555" --consumer triage-agent --start-from 2026-01-15T10:00:00Z --max-events 25',
     ]
@@ -372,24 +384,26 @@ def register_parser(subparsers: _SubParsersAction) -> None:
         default=False,
         help="Webhook-based push delivery (not yet implemented).",
     )
-    poll_mode_action = subscribe_parser.add_argument(
-        "--poll-mode",
-        dest="poll_mode",
-        choices=["one-time", "stream"],
-        default=None,
-        metavar="{one-time,stream}",
+    subscribe_parser.add_argument(
+        "-f",
+        "--follow",
+        dest="follow",
+        action="store_true",
+        default=False,
         help=(
-            "Polling mode (default: 'one-time'; omit for standard continuous monitoring). "
-            "'one-time' waits indefinitely until a non-empty batch arrives, emits NDJSON, persists the "
-            "cursor, and exits 0 - required for async/background shell tools that notify only on process "
-            'exit (e.g. GitHub Copilot CLI bash/powershell mode="async"); do not poll with '
+            "Stay running continuously and stream each alert batch as NDJSON without exiting "
+            "(Unix `tail -f` semantics; omit for standard async-shell monitoring). "
+            "By default (without -f/--follow), `monitor subscribe` waits indefinitely until a "
+            "non-empty batch arrives, emits NDJSON, persists the cursor, and exits 0 - required for "
+            "async/background shell tools that notify only on process exit "
+            '(e.g. GitHub Copilot CLI bash/powershell mode="async"); do not poll with '
             "read_bash/read_powershell - wait for exit 0, handle stdout, then immediately re-run bare "
-            "`fab monitor subscribe \"<path>\"` to keep monitoring continuously. ONLY pass 'stream' with "
-            "a dedicated streaming stdout monitor tool (e.g. Claude Code's Monitor tool) that pushes lines "
-            "while running ('stream' never exits and will NEVER wake you)."
+            '`fab monitor subscribe "<path>"` to keep monitoring continuously. ONLY pass `-f` / `--follow` '
+            "for interactive terminal tailing or with a dedicated streaming stdout monitor tool "
+            "(e.g. Claude Code's Monitor tool) that pushes lines while running (`-f`/`--follow` never exits "
+            "and will NEVER wake you)."
         ),
     )
-    setattr(poll_mode_action, "fab_help", {"default": "one-time"})
     max_events_action = subscribe_parser.add_argument(
         "--max-events",
         dest="max_events",

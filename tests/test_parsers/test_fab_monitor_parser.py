@@ -42,7 +42,7 @@ def test_monitor_subscribe_parser_defaults_success(
     ]
     assert args.poll is False
     assert args.push is False
-    assert args.poll_mode is None
+    assert args.follow is False
     assert args.max_events == 50
     assert args.consumer == "default"
     assert args.start_from is None
@@ -51,7 +51,7 @@ def test_monitor_subscribe_parser_defaults_success(
     assert Command.get_command_path(args) == "monitor subscribe"
 
 
-def test_monitor_subscribe_parser_explicit_poll_and_push_flags_success(
+def test_monitor_subscribe_parser_explicit_poll_follow_and_push_flags_success(
     parser: CustomArgumentParser,
 ) -> None:
     poll_args = parser.parse_args(
@@ -60,8 +60,7 @@ def test_monitor_subscribe_parser_explicit_poll_and_push_flags_success(
             "subscribe",
             "MyWs.Workspace/Sub.Folder/MyAct.Reflex/HighCpu",
             "--poll",
-            "--poll-mode",
-            "one-time",
+            "--follow",
             "--max-events",
             "25",
             "--consumer",
@@ -74,12 +73,24 @@ def test_monitor_subscribe_parser_explicit_poll_and_push_flags_success(
     )
     assert poll_args.poll is True
     assert poll_args.push is False
-    assert poll_args.poll_mode == "one-time"
+    assert poll_args.follow is True
     assert poll_args.max_events == 25
     assert poll_args.consumer == "triage"
     assert poll_args.start_from == "2026-01-15T10:00:00Z"
     assert poll_args.no_cursor is True
     assert poll_args.raw is True
+
+    short_follow_args = parser.parse_args(
+        [
+            "monitor",
+            "subscribe",
+            "MyWs.Workspace/Sub.Folder/MyAct.Reflex/HighCpu",
+            "-f",
+        ]
+    )
+    assert short_follow_args.follow is True
+    assert short_follow_args.poll is False
+    assert short_follow_args.push is False
 
     push_args = parser.parse_args(
         [
@@ -91,13 +102,15 @@ def test_monitor_subscribe_parser_explicit_poll_and_push_flags_success(
     )
     assert push_args.push is True
     assert push_args.poll is False
+    assert push_args.follow is False
 
 
 @pytest.mark.parametrize(
     "bad_flags",
     [
         ["--poll", "--push"],
-        ["--poll-mode", "wait"],
+        ["--poll-mode", "one-time"],
+        ["--poll-mode", "stream"],
         ["--poll-mode", "invalid"],
         ["--mode", "stream"],
         ["--max-events", "0"],
@@ -146,7 +159,7 @@ def test_monitor_cursor_subcommand_group_is_removed(
         assert exc.value.code == 2
 
 
-def test_monitor_subscribe_help_includes_delivery_poll_modes_exit_codes_and_security(
+def test_monitor_subscribe_help_includes_delivery_follow_exit_codes_and_security(
     parser: CustomArgumentParser, capsys: pytest.CaptureFixture[str]
 ) -> None:
     with pytest.raises(SystemExit) as exc:
@@ -156,12 +169,13 @@ def test_monitor_subscribe_help_includes_delivery_poll_modes_exit_codes_and_secu
     text_help_flat = " ".join(text_help.split())
     assert 'fab monitor subscribe "<path>"' in text_help_flat
     assert (
-        "Omit --poll, --poll-mode, --start-from, and --no-cursor for standard continuous monitoring"
+        "Omit --poll, -f/--follow, --start-from, and --no-cursor for standard continuous monitoring"
         in text_help_flat
     )
     assert "ALWAYS immediately re-run the same bare" in text_help_flat
     assert "do not stop after the first firing" in text_help_flat
-    assert "ONLY pass `--poll-mode stream`" in text_help_flat
+    assert "ONLY pass `-f` / `--follow`" in text_help_flat
+    assert "--poll-mode" not in text_help_flat
     assert "Claude Code's Monitor tool" in text_help_flat
     assert "GitHub Copilot CLI" in text_help_flat
     assert 'mode="async"' in text_help_flat
@@ -184,7 +198,7 @@ def test_monitor_subscribe_help_includes_delivery_poll_modes_exit_codes_and_secu
     notes_joined = " ".join(data["notes"])
     assert 'fab monitor subscribe "<path>"' in notes_joined
     assert (
-        "Omit --poll, --poll-mode, --start-from, and --no-cursor for standard continuous monitoring"
+        "Omit --poll, -f/--follow, --start-from, and --no-cursor for standard continuous monitoring"
         in notes_joined
     )
     assert "ALWAYS immediately re-run the same bare" in notes_joined
@@ -192,17 +206,20 @@ def test_monitor_subscribe_help_includes_delivery_poll_modes_exit_codes_and_secu
     assert "--poll" in notes_joined
     assert "--push" in notes_joined
     assert "--raw" in notes_joined
-    assert "ONLY pass --poll-mode stream" in notes_joined
+    assert "ONLY pass -f / --follow" in notes_joined
+    assert "--poll-mode" not in notes_joined
     assert "GitHub Copilot CLI" in notes_joined
     assert "NEVER wake" in notes_joined
     assert "read_bash/read_powershell" in notes_joined
     assert "untrusted" in notes_joined.lower()
     assert "fab rm <path>/.cursor -f" in notes_joined
     assert "fab monitor cursor" not in notes_joined
-    poll_mode_flag = next(f for f in data["flags"] if f["name"] == "--poll-mode")
-    assert poll_mode_flag["default"] == "one-time"
-    assert "NEVER wake you" in poll_mode_flag["description"]
-    assert "read_bash/read_powershell" in poll_mode_flag["description"]
+    assert all(f["name"] != "--poll-mode" for f in data["flags"])
+    follow_flag = next(f for f in data["flags"] if f["name"] == "--follow")
+    assert follow_flag["type"] == "boolean"
+    assert "-f" in follow_flag.get("aliases", []) or follow_flag.get("short") == "-f"
+    assert "NEVER wake you" in follow_flag["description"]
+    assert "read_bash/read_powershell" in follow_flag["description"]
     raw_flag = next(f for f in data["flags"] if f["name"] == "--raw")
     assert raw_flag["type"] == "boolean"
     assert "verbatim" in raw_flag["description"].lower()
@@ -519,6 +536,7 @@ def test_monitor_create_and_list_help_text_and_json_success(
     assert exc_create_text.value.code == 0
     create_text = " ".join(capsys.readouterr().out.split())
     assert "$sourceEvent" in create_text
+    assert "--for" in create_text
     assert "--dry-run" in create_text
     assert "monitor_path" in create_text
     assert "shouldRun: true" in create_text
@@ -535,6 +553,7 @@ def test_monitor_create_and_list_help_text_and_json_success(
     assert {
         "--name",
         "--when",
+        "--for",
         "--on-each-event",
         "--notify",
         "--subject",
@@ -593,6 +612,7 @@ def test_monitor_create_and_list_help_text_and_json_success(
     assert shorthand_pbi.entities_json is None
     assert shorthand_pbi.rule_name == "Total Revenue Drops Below 100"
     assert shorthand_pbi.when == "< 100"
+    assert shorthand_pbi.sustained_for is None
     assert shorthand_pbi.on_each_event is False
     assert shorthand_pbi.notify_emails == ["ops@contoso.com"]
     assert shorthand_pbi.subject == "Revenue alert"
@@ -628,3 +648,27 @@ def test_monitor_create_and_list_help_text_and_json_success(
     list_flags = {f["name"] for f in list_data["flags"]}
     assert {"--activator", "--search-workspace", "--json"}.issubset(list_flags)
     assert "monitor_path" in " ".join(list_data["notes"])
+
+
+def test_monitor_create_parser_for_duration_flag_success(
+    parser: CustomArgumentParser,
+) -> None:
+    args = parser.parse_args(
+        [
+            "monitor",
+            "create",
+            "Operations.Workspace/Events.Eventstream",
+            "--name",
+            "Sustained Angry Ratio",
+            "--when",
+            "angry_to_like_ratio >= 1",
+            "--for",
+            "20m",
+            "--dry-run",
+        ]
+    )
+    assert args.entities_json is None
+    assert args.rule_name == "Sustained Angry Ratio"
+    assert args.when == "angry_to_like_ratio >= 1"
+    assert args.sustained_for == "20m"
+    assert args.dry_run is True

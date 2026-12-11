@@ -111,8 +111,8 @@ class MonitorErrors:
         )
 
     @staticmethod
-    def poll_mode_requires_poll() -> str:
-        return "'--poll-mode' cannot be combined with '--push'"
+    def follow_requires_poll() -> str:
+        return "'--follow' ('-f') cannot be combined with '--push'"
 
     @staticmethod
     def auth_refresh_failed() -> str:

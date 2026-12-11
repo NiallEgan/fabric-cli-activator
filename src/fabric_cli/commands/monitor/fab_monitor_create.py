@@ -40,6 +40,14 @@ _PBIR_VISUAL_PATH_RE = re.compile(
 _WHEN_CONDITION_RE = re.compile(
     r"^(?P<field>.*?)\s*(?P<op><=|>=|==|!=|<|>)\s*(?P<value>[+-]?(?:\d+(?:\.\d+)?|\.\d+))$"
 )
+_HUMAN_DURATION_RE = re.compile(
+    r"^(?:(?P<d>\d+)d)?\s*(?:(?P<h>\d+)h)?\s*(?:(?P<m>\d+)m)?\s*(?:(?P<s>\d+)s)?$",
+    re.IGNORECASE,
+)
+_ISO_DURATION_RE = re.compile(
+    r"^P(?:(?P<d>\d+)D)?(?:T(?=\d)(?:(?P<h>\d+)H)?(?:(?P<m>\d+)M)?(?:(?P<s>\d+)S)?)?$",
+    re.IGNORECASE,
+)
 _WHEN_OPERATOR_MAP: dict[str, str] = {
     "<": "IsLessThan",
     "<=": "IsLessThanOrEqualTo",
@@ -1882,7 +1890,14 @@ def _has_shorthand_rule_options(args: Namespace) -> bool:
     return (
         any(
             getattr(args, name, None) is not None
-            for name in ("rule_name", "when", "subject", "headline", "message")
+            for name in (
+                "rule_name",
+                "when",
+                "sustained_for",
+                "subject",
+                "headline",
+                "message",
+            )
         )
         or bool(getattr(args, "on_each_event", False))
         or bool(getattr(args, "notify_emails", None))
@@ -1895,15 +1910,24 @@ def _validate_rule_input_mode(args: Namespace) -> None:
     if entities_json is not None and has_shorthand:
         raise _invalid_input(
             "Cannot combine <entities-json> with shorthand rule flags "
-            "(--name, --when, --on-each-event, --notify, --subject, --headline, --message)."
+            "(--name, --when, --for, --on-each-event, --notify, --subject, --headline, --message)."
         )
     if entities_json is not None:
         return
     when_expr = getattr(args, "when", None)
     on_each_event = bool(getattr(args, "on_each_event", False))
+    sustained_for = getattr(args, "sustained_for", None)
     if when_expr is not None and on_each_event:
         raise _invalid_input(
             "Cannot combine --when with --on-each-event; choose one trigger condition."
+        )
+    if sustained_for is not None and on_each_event:
+        raise _invalid_input(
+            "Cannot combine --for with --on-each-event; --for requires --when."
+        )
+    if sustained_for is not None and when_expr is None:
+        raise _invalid_input(
+            "--for requires --when (for example, --when 'CpuPercent > 80' --for 20m)."
         )
     if when_expr is None and not on_each_event:
         raise _invalid_input(
@@ -1915,6 +1939,39 @@ def _validate_rule_input_mode(args: Namespace) -> None:
         raise _invalid_input(
             "--name is required when creating a monitor with --when or --on-each-event."
         )
+    if sustained_for is not None:
+        _parse_sustained_duration_ms(sustained_for)
+
+
+def _parse_sustained_duration_ms(raw: Any) -> int:
+    """Parse a human-friendly or ISO-8601 duration string into positive milliseconds."""
+    if not isinstance(raw, str) or not raw.strip():
+        raise _invalid_input(
+            "--for must be a positive duration such as '30s', '20m', '1h30m', '2d', or 'PT20M'."
+        )
+    text = raw.strip()
+    match = (
+        _ISO_DURATION_RE.match(text)
+        if text[0] in ("P", "p")
+        else _HUMAN_DURATION_RE.match(text)
+    )
+    if not match or not any(
+        match.group(unit) is not None for unit in ("d", "h", "m", "s")
+    ):
+        raise _invalid_input(
+            f"Invalid --for duration '{raw}'. Expected a positive duration such as "
+            "'30s', '5m', '20m', '1h', '1h30m', '2d', or 'PT20M'."
+        )
+    days = int(match.group("d") or 0)
+    hours = int(match.group("h") or 0)
+    minutes = int(match.group("m") or 0)
+    seconds = int(match.group("s") or 0)
+    total_ms = ((days * 86_400) + (hours * 3_600) + (minutes * 60) + seconds) * 1_000
+    if total_ms <= 0:
+        raise _invalid_input(
+            f"Invalid --for duration '{raw}'. Duration must be at least 1 second."
+        )
+    return total_ms
 
 
 def _parse_when_condition(
@@ -2149,7 +2206,18 @@ def _build_shorthand_entities(
         source=source,
         default_field=default_field,
     )
+    raw_for = getattr(args, "sustained_for", None)
+    sustained_ms: int | None = None
+    sustained_label: str | None = None
+    if raw_for is not None:
+        sustained_ms = _parse_sustained_duration_ms(raw_for)
+        sustained_label = str(raw_for).strip()
     activator_op = _WHEN_OPERATOR_MAP[op]
+    condition_text = (
+        f"{field_name} {op} {threshold} for {sustained_label}"
+        if sustained_label is not None
+        else f"{field_name} {op} {threshold}"
+    )
     subject = (
         subject_override.strip()
         if isinstance(subject_override, str)
@@ -2158,12 +2226,31 @@ def _build_shorthand_entities(
     headline = (
         headline_override.strip()
         if isinstance(headline_override, str)
-        else f"{rule_name} ({field_name} {op} {threshold})"
+        else f"{rule_name} ({condition_text})"
     )
     message_body = (
         message_override.strip()
         if isinstance(message_override, str)
-        else f"Rule '{rule_name}' triggered because {field_name} {op} {threshold}."
+        else f"Rule '{rule_name}' triggered because {condition_text}."
+    )
+    occurrence_row: dict[str, Any] = (
+        {
+            "name": "SustainedPeriodOption",
+            "kind": "SustainedPeriodOption",
+            "arguments": [
+                {
+                    "name": "period",
+                    "type": "timeSpan",
+                    "value": sustained_ms,
+                }
+            ],
+        }
+        if sustained_ms is not None
+        else {
+            "name": "OccurrenceOption",
+            "kind": "EachTime",
+            "arguments": [],
+        }
     )
     object_id = str(uuid.uuid4())
     attribute_id = str(uuid.uuid4())
@@ -2313,11 +2400,7 @@ def _build_shorthand_entities(
                                             },
                                         ],
                                     },
-                                    {
-                                        "name": "OccurrenceOption",
-                                        "kind": "EachTime",
-                                        "arguments": [],
-                                    },
+                                    occurrence_row,
                                 ],
                             },
                             {

@@ -113,7 +113,7 @@ def _make_subscribe_args(**overrides: Any) -> Namespace:
         "path": [RULE_PATH],
         "poll": False,
         "push": False,
-        "poll_mode": None,
+        "follow": False,
         "max_events": 50,
         "consumer": "default",
         "start_from": None,
@@ -144,13 +144,13 @@ def test_subscribe_push_is_unimplemented_and_exits_2(tmp_path: Path) -> None:
     assert "--push" in stderr.getvalue()
 
 
-def test_subscribe_push_rejects_poll_mode_with_exit_2(tmp_path: Path) -> None:
+def test_subscribe_push_rejects_follow_with_exit_2(tmp_path: Path) -> None:
     store = CursorStore(base_dir=str(tmp_path / "events"))
     stdout = io.StringIO()
     stderr = io.StringIO()
 
     rc = run_subscribe(
-        _make_subscribe_args(push=True, poll_mode="one-time"),
+        _make_subscribe_args(push=True, follow=True),
         cursor_store=store,
         token_checker=lambda: "tok",
         stdout=stdout,
@@ -159,11 +159,12 @@ def test_subscribe_push_rejects_poll_mode_with_exit_2(tmp_path: Path) -> None:
 
     assert rc == fab_constant.EXIT_CODE_CANCELLED_OR_MISUSE_BUILTINS
     assert stdout.getvalue() == ""
-    assert "--poll-mode" in stderr.getvalue()
+    assert "InvalidInput" in stderr.getvalue()
+    assert "--follow" in stderr.getvalue()
     assert "--push" in stderr.getvalue()
 
 
-def test_subscribe_one_time_persists_baseline_cursor_and_exits_on_first_batch(
+def test_subscribe_default_persists_baseline_cursor_and_exits_on_first_batch(
     tmp_path: Path,
 ) -> None:
     store = CursorStore(base_dir=str(tmp_path / "events"))
@@ -191,7 +192,7 @@ def test_subscribe_one_time_persists_baseline_cursor_and_exits_on_first_batch(
         "fabric_cli.core.fab_handle_context.get_command_context",
         return_value=_make_reflex_item(),
     ):
-        # Default flags (poll=False, push=False, poll_mode=None) -> --poll --poll-mode one-time
+        # Default flags (poll=False, push=False, follow=False) -> poll, emit first batch, exit 0
         rc = run_subscribe(
             _make_subscribe_args(max_events=20),
             client=client,
@@ -222,7 +223,7 @@ def test_subscribe_one_time_persists_baseline_cursor_and_exits_on_first_batch(
     assert saved.previous_cursor == "baseline-c0"
 
 
-def test_subscribe_one_time_start_from_sent_only_on_initial_null_cursor(
+def test_subscribe_default_start_from_sent_only_on_initial_null_cursor(
     tmp_path: Path,
 ) -> None:
     store = CursorStore(base_dir=str(tmp_path / "events"))
@@ -243,9 +244,7 @@ def test_subscribe_one_time_start_from_sent_only_on_initial_null_cursor(
         return_value=_make_reflex_item(),
     ):
         rc = run_subscribe(
-            _make_subscribe_args(
-                poll_mode="one-time", start_from="2026-01-15T10:00:00Z"
-            ),
+            _make_subscribe_args(start_from="2026-01-15T10:00:00Z"),
             client=client,
             cursor_store=store,
             token_checker=lambda: "tok",
@@ -285,9 +284,7 @@ def test_subscribe_ignores_start_from_when_saved_cursor_exists(tmp_path: Path) -
         return_value=_make_reflex_item(),
     ):
         rc = run_subscribe(
-            _make_subscribe_args(
-                poll_mode="one-time", start_from="2026-01-15T10:00:00Z"
-            ),
+            _make_subscribe_args(start_from="2026-01-15T10:00:00Z"),
             client=client,
             cursor_store=store,
             token_checker=lambda: "tok",
@@ -303,7 +300,7 @@ def test_subscribe_ignores_start_from_when_saved_cursor_exists(tmp_path: Path) -
     assert f"fab rm {RULE_PATH}/.cursor -f" in stderr.getvalue()
 
 
-def test_subscribe_stream_mode_drains_has_more_and_enforces_min_poll_floor(
+def test_subscribe_follow_mode_drains_has_more_and_enforces_min_poll_floor(
     tmp_path: Path,
 ) -> None:
     store = CursorStore(base_dir=str(tmp_path / "events"))
@@ -333,7 +330,7 @@ def test_subscribe_stream_mode_drains_has_more_and_enforces_min_poll_floor(
         return_value=_make_reflex_item(),
     ):
         rc = run_subscribe(
-            _make_subscribe_args(poll_mode="stream"),
+            _make_subscribe_args(follow=True),
             client=client,
             cursor_store=store,
             token_checker=lambda: "tok",
@@ -352,7 +349,7 @@ def test_subscribe_stream_mode_drains_has_more_and_enforces_min_poll_floor(
     assert saved.previous_cursor == "c1"
 
 
-def test_subscribe_one_time_polls_indefinitely_until_interrupted(
+def test_subscribe_default_polls_indefinitely_until_interrupted(
     tmp_path: Path,
 ) -> None:
     store = CursorStore(base_dir=str(tmp_path / "events"))
@@ -371,7 +368,7 @@ def test_subscribe_one_time_polls_indefinitely_until_interrupted(
         return_value=_make_reflex_item(),
     ):
         rc = run_subscribe(
-            _make_subscribe_args(poll_mode="one-time"),
+            _make_subscribe_args(),
             client=client,
             cursor_store=store,
             token_checker=lambda: "tok",
@@ -423,7 +420,7 @@ def test_subscribe_transient_errors_retry_with_exponential_backoff(
         return_value=_make_reflex_item(),
     ):
         rc = run_subscribe(
-            _make_subscribe_args(poll_mode="one-time"),
+            _make_subscribe_args(),
             client=client,
             cursor_store=store,
             token_checker=lambda: "tok",
@@ -556,7 +553,7 @@ def test_subscribe_raw_flag_emits_verbatim_server_row(tmp_path: Path) -> None:
         return_value=_make_reflex_item(),
     ):
         rc = run_subscribe(
-            _make_subscribe_args(poll_mode="one-time", raw=True),
+            _make_subscribe_args(raw=True),
             client=client,
             cursor_store=store,
             token_checker=lambda: "tok",
@@ -622,7 +619,7 @@ def test_subscribe_terminal_403_and_silent_auth_failure(tmp_path: Path) -> None:
         raise EventAuthError()
 
     rc_auth = run_subscribe(
-        _make_subscribe_args(poll_mode="one-time"),
+        _make_subscribe_args(),
         cursor_store=store,
         token_checker=_fail_auth,
         stdout=stdout,
@@ -681,7 +678,7 @@ def test_subscribe_no_cursor_and_consumer_lock_conflict(tmp_path: Path) -> None:
         return_value=_make_reflex_item(),
     ):
         rc = run_subscribe(
-            _make_subscribe_args(poll_mode="one-time", no_cursor=True),
+            _make_subscribe_args(no_cursor=True),
             client=client,
             cursor_store=store,
             token_checker=lambda: "tok",
@@ -701,7 +698,7 @@ def test_subscribe_no_cursor_and_consumer_lock_conflict(tmp_path: Path) -> None:
             return_value=_make_reflex_item(),
         ):
             rc_lock = run_subscribe(
-                _make_subscribe_args(poll_mode="one-time"),
+                _make_subscribe_args(),
                 client=_ScriptedEventClient([]),
                 cursor_store=store,
                 token_checker=lambda: "tok",
