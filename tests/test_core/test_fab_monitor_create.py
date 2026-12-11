@@ -2257,6 +2257,34 @@ def test_shorthand_create_kql_and_workspace_event_rules(
             "Cannot combine <entities-json> with shorthand rule flags",
         ),
         (
+            {"entities_json": "[]", "split_by": "campaign_id"},
+            "Cannot combine <entities-json> with shorthand rule flags",
+        ),
+        (
+            {"entities_json": "[]", "include_fields": ["region"]},
+            "Cannot combine <entities-json> with shorthand rule flags",
+        ),
+        (
+            {
+                "entities_json": None,
+                "rule_name": "R",
+                "when": "Cpu > 80",
+                "split_by": "   ",
+                "on_each_event": False,
+            },
+            "--split-by must be a non-empty field name",
+        ),
+        (
+            {
+                "entities_json": None,
+                "rule_name": "R",
+                "when": "Cpu > 80",
+                "include_fields": [""],
+                "on_each_event": False,
+            },
+            "--include-field must be a non-empty field name",
+        ),
+        (
             {
                 "entities_json": None,
                 "rule_name": "R",
@@ -2634,3 +2662,240 @@ def test_parse_when_condition_trend_default_field_and_validation() -> None:
     with pytest.raises(FabricCLIError) as exc_missing_field:
         monitor_create._parse_when_condition("decreases by 10%", source=workspace)
     assert "must include a field name" in exc_missing_field.value.message
+
+
+def test_shorthand_create_with_split_by_and_additional_info_validates_and_dry_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, target, calls = _patch_kql_create(monkeypatch)
+    args = _kql_create_args(
+        [],
+        entities_json=None,
+        rule_name="Engagement Drop",
+        when="engagement_time_sec decreases by 20%",
+        split_by="campaign_id",
+        include_fields=["region", "campaign_id"],
+        on_each_event=False,
+        notify_emails=["ops@contoso.com"],
+    )
+    monitor_create.create_monitor(args)
+
+    decoded = monitor_create.decode_instances(calls["entities"])
+    by_id = {e["uniqueIdentifier"]: e for e in decoded}
+    obj = next(
+        e
+        for e in decoded
+        if monitor_create._entity_definition(e).get("type") == "Object"
+    )
+    identity = next(
+        e
+        for e in decoded
+        if monitor_create._entity_definition(e).get("instance", {}).get("templateId")
+        == "IdentityPartAttribute"
+    )
+    split_event = next(
+        e
+        for e in decoded
+        if monitor_create._entity_definition(e).get("instance", {}).get("templateId")
+        == "SplitEvent"
+    )
+    basic_attrs = [
+        e
+        for e in decoded
+        if monitor_create._entity_definition(e).get("instance", {}).get("templateId")
+        == "BasicEventAttribute"
+    ]
+    rule = next(e for e in decoded if monitor_create._is_rule_entity(e))
+
+    # All split entities belong to the same Object
+    for entity in (identity, split_event, *basic_attrs, rule):
+        assert (
+            entity["payload"]["parentObject"]["targetUniqueIdentifier"]
+            == obj["uniqueIdentifier"]
+        )
+
+    # IdentityPartAttribute has required IdPartStep -> TypeAssertion
+    assert identity["payload"]["name"] == "campaign_id"
+    id_steps = identity["payload"]["definition"]["instance"]["steps"]
+    assert id_steps[0]["name"] == "IdPartStep"
+    assert id_steps[0]["rows"][0]["kind"] == "TypeAssertion"
+
+    # SplitEvent maps campaign_id -> identity_id (idPart) and sets SplitEventOptions
+    split_rows = split_event["payload"]["definition"]["instance"]["steps"][0]["rows"]
+    field_mapping = next(r for r in split_rows if r["kind"] == "FieldIdMapping")
+    assert field_mapping["arguments"][0] == {
+        "name": "fieldName",
+        "type": "string",
+        "value": "campaign_id",
+    }
+    assert field_mapping["arguments"][1]["name"] == "idPart"
+    assert (
+        field_mapping["arguments"][1]["arguments"][0]["value"]
+        == identity["uniqueIdentifier"]
+    )
+    options_row = next(r for r in split_rows if r["name"] == "SplitEventOptions")
+    assert options_row["kind"] == "EventOptions"
+    assert options_row["arguments"] == [
+        {"name": "isAuthoritative", "type": "boolean", "value": True}
+    ]
+
+    # BasicEventAttributes: campaign_id display attr (Text), metric attr (Number), region (Text)
+    assert len(basic_attrs) == 3
+    attr_by_field = {}
+    for attr in basic_attrs:
+        steps = attr["payload"]["definition"]["instance"]["steps"]
+        event_ref = steps[0]["rows"][0]["arguments"][0]["arguments"][0]["value"]
+        assert event_ref == split_event["uniqueIdentifier"]
+        field_val = steps[0]["rows"][1]["arguments"][0]["value"]
+        type_op = steps[1]["rows"][0]["arguments"][0]["value"]
+        attr_by_field[field_val] = (attr["uniqueIdentifier"], type_op)
+    assert attr_by_field["campaign_id"][1] == "Text"
+    assert attr_by_field["engagement_time_sec"][1] == "Number"
+    assert attr_by_field["region"][1] == "Text"
+
+    # Rule watches the metric attribute and populates additionalInformation with NameReferencePairs
+    rule_steps = rule["payload"]["definition"]["instance"]["steps"]
+    watched_attr_id = rule_steps[0]["rows"][0]["arguments"][0]["arguments"][0]["value"]
+    assert watched_attr_id == attr_by_field["engagement_time_sec"][0]
+    email_args = {a["name"]: a for a in rule_steps[2]["rows"][0]["arguments"]}
+    add_info = email_args["additionalInformation"]
+    assert add_info["type"] == "array"
+    assert add_info["values"] == [
+        {
+            "type": "complex",
+            "kind": "NameReferencePair",
+            "arguments": [
+                {"name": "name", "type": "string", "value": "campaign_id"},
+                {
+                    "name": "reference",
+                    "kind": "AttributeReference",
+                    "type": "complexReference",
+                    "arguments": [
+                        {
+                            "name": "entityId",
+                            "type": "string",
+                            "value": attr_by_field["campaign_id"][0],
+                        }
+                    ],
+                },
+            ],
+        },
+        {
+            "type": "complex",
+            "kind": "NameReferencePair",
+            "arguments": [
+                {"name": "name", "type": "string", "value": "engagement_time_sec"},
+                {
+                    "name": "reference",
+                    "kind": "AttributeReference",
+                    "type": "complexReference",
+                    "arguments": [
+                        {
+                            "name": "entityId",
+                            "type": "string",
+                            "value": attr_by_field["engagement_time_sec"][0],
+                        }
+                    ],
+                },
+            ],
+        },
+        {
+            "type": "complex",
+            "kind": "NameReferencePair",
+            "arguments": [
+                {"name": "name", "type": "string", "value": "region"},
+                {
+                    "name": "reference",
+                    "kind": "AttributeReference",
+                    "type": "complexReference",
+                    "arguments": [
+                        {
+                            "name": "entityId",
+                            "type": "string",
+                            "value": attr_by_field["region"][0],
+                        }
+                    ],
+                },
+            ],
+        },
+    ]
+    # None of the additionalInformation references point to IdentityPartAttribute
+    for pair in add_info["values"]:
+        ref_id = pair["arguments"][1]["arguments"][0]["value"]
+        assert ref_id != identity["uniqueIdentifier"]
+        assert by_id[ref_id]["payload"]["definition"]["instance"]["templateId"] == (
+            "BasicEventAttribute"
+        )
+    assert calls["output"]["data"]["monitor_path"] == f"{target.path}/Engagement Drop"
+    assert calls["output"]["data"]["summary"]["split"] == [
+        {
+            "event": "Telemetry.KQLDatabase events",
+            "fields": ["campaign_id"],
+            "object": "Telemetry.KQLDatabase",
+        }
+    ]
+
+    # Dry-run with --split-by succeeds cleanly without writing
+    _, _, dry_calls = _patch_kql_create(monkeypatch)
+    monitor_create.create_monitor(
+        _kql_create_args(
+            [],
+            entities_json=None,
+            output_format="text",
+            rule_name="Engagement Drop",
+            when="engagement_time_sec decreases by 20%",
+            split_by="campaign_id",
+            on_each_event=False,
+            notify_emails=["ops@contoso.com"],
+            dry_run=True,
+        )
+    )
+    assert "entities" not in dry_calls
+    dry_msg = dry_calls["output"]["message"]
+    assert "Dry run: monitor 'Engagement Drop'" in dry_msg
+    assert "Split:     campaign_id (object 'Telemetry.KQLDatabase')" in dry_msg
+
+
+def test_shorthand_create_on_each_event_with_split_by(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, _, calls = _patch_kql_create(monkeypatch)
+    monitor_create.create_monitor(
+        _kql_create_args(
+            [],
+            entities_json=None,
+            rule_name="Campaign Event",
+            when=None,
+            on_each_event=True,
+            split_by="campaign_id",
+            notify_emails=["ops@contoso.com"],
+        )
+    )
+    decoded = monitor_create.decode_instances(calls["entities"])
+    split_event = next(
+        e
+        for e in decoded
+        if monitor_create._entity_definition(e).get("instance", {}).get("templateId")
+        == "SplitEvent"
+    )
+    split_attr = next(
+        e
+        for e in decoded
+        if monitor_create._entity_definition(e).get("instance", {}).get("templateId")
+        == "BasicEventAttribute"
+    )
+    rule = next(e for e in decoded if monitor_create._is_rule_entity(e))
+    rule_steps = rule["payload"]["definition"]["instance"]["steps"]
+    assert rule_steps[0]["rows"][0]["arguments"][0]["arguments"][0]["value"] == (
+        split_event["uniqueIdentifier"]
+    )
+    email_args = {a["name"]: a for a in rule_steps[2]["rows"][0]["arguments"]}
+    assert email_args["additionalInformation"]["values"][0]["arguments"][0][
+        "value"
+    ] == ("campaign_id")
+    assert (
+        email_args["additionalInformation"]["values"][0]["arguments"][1]["arguments"][
+            0
+        ]["value"]
+        == split_attr["uniqueIdentifier"]
+    )

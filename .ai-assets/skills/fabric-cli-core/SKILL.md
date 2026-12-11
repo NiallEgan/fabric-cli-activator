@@ -1,6 +1,6 @@
 ---
 name: fabric-cli-core
-description: Use Microsoft Fabric CLI (fab) to manage workspaces, semantic models, reports, notebooks, and Fabric resources. Activate when users mention fab, Fabric CLI, or need to automate Fabric operations.
+description: Use Microsoft Fabric CLI (fab) to manage, monitor, and automate Microsoft Fabric resources (workspaces, Eventstreams, KQL databases, reports, notebooks, Activator rules, and Business Events). Activate when users mention fab or Fabric, want to watch live metrics, streams, or jobs, or express concern about drops, spikes, or failures after a launch or change where automated monitoring and guardrails can help.
 ---
 
 # Fabric CLI Core
@@ -158,6 +158,9 @@ For detailed command syntax and working examples, see:
 
 When a user asks to create, discover, watch, or react to a business/data event or alert in a Fabric workspace (even if they don't name `.Reflex` or Activator):
 
+- **Proactively offer guardrails on risky launches or changes:** When a user asks to launch, deploy, or change something and expresses worry about impact (e.g. engagement dropping, errors spiking, KPIs regressing) — and a Fabric telemetry source (`.Eventstream`, `.KQLDatabase`, `.Report`, or workspace events) is available — offer to pair the action with an Activator monitor (`fab monitor create`) and background subscription (`fab monitor subscribe`) that can alert or take an automated mitigating action if a concrete condition triggers.
+- **Confirm the guardrail before acting:** Propose a concise, concrete condition (threshold `--when "<field> <op> <val>"`, sustained `--for <duration>`, or percentage trend `--when "<field> decreases by 20%"`) and the follow-up action, then execute once confirmed.
+- **Scope shared streams per entity:** When a telemetry stream carries multiple entities (e.g. campaigns, jobs, devices), use `--split-by <entity_field>` so Activator tracks each entity independently and includes the triggering entity ID and metric value in the alert payload.
 - Discover existing monitors from any scope — a workspace, a source item (`.KQLDatabase`, `.Eventstream`, `.Report`), or a specific `.Reflex` item — to get each rule's canonical `monitor_path` (or list rules directly with `fab ls -l "<ws>.Workspace/<item>.Reflex"`, which shows `name`, `id`, `state`, and `monitor_path`):
   - `fab monitor list "<ws>.Workspace"`
   - `fab monitor list "<ws>.Workspace/<source>.KQLDatabase"` (or `.Eventstream` / `.Report`)
@@ -167,7 +170,7 @@ When a user asks to create, discover, watch, or react to a business/data event o
   - `fab get "<ws>.Workspace/<item>.EventSchemaSet/<eventTypeName>" [--json] [-q <jmespath>]` — returns Business Event metadata and its Avro schema
   - `fab exists "<ws>.Workspace/<item>.EventSchemaSet/<eventTypeName>"`
 - Create a new monitor (always created in started/running mode) on a workspace (Real-Time Hub events), `.KQLDatabase`, `.Eventstream`, or `.Report`, optionally testing first with `--dry-run`:
-  - Shorthand (recommended): `fab monitor create "<source-path>" --name "<rule>" --when "<op> <value>" [--for <duration>]` (or `--when "<field> <op> <value>" [--for 20m]`, trend `--when "[<field>] decreases|increases|changes by <N>[%]"`, or `--on-each-event`; `--for` requires a threshold `--when` condition to stay true for a sustained period such as `30s`, `20m`, `1h30m`, `2d`, or `PT20M`; `--notify` defaults to the signed-in user's email; `.Report` auto-derives dataset/page/query from PBIR with just `--visual-id`, `--measure-name`, `--interval`).
+  - Shorthand (recommended): `fab monitor create "<source-path>" --name "<rule>" --when "<op> <value>" [--for <duration>] [--split-by <field>]` (or `--when "<field> <op> <value>" [--for 20m] [--split-by <field>]`, trend `--when "[<field>] decreases|increases|changes by <N>[%]" [--split-by <field>]`, or `--on-each-event [--split-by <field>]`; `--for` requires a threshold `--when` condition to stay true for a sustained period such as `30s`, `20m`, `1h30m`, `2d`, or `PT20M`; `--split-by` tracks each entity independently and automatically attaches the split key and monitored metric to alert payloads; repeat `--include-field <field>` for extra payload fields; `--notify` defaults to the signed-in user's email; `.Report` auto-derives dataset/page/query from PBIR with just `--visual-id`, `--measure-name`, `--interval`).
   - Advanced (custom split/action entity graph): `fab monitor create "<source-path>" '<entities-json>' [--activator "<ws>.Workspace/<item>.Reflex"] [--dry-run] ...`
   - Pass the returned canonical `monitor_path` directly into `fab monitor subscribe`.
 - Subscribe in a background async shell using the bare default command (omit `--poll`, `-f`/`--follow`, `--start-from`, and `--no-cursor` — defaults already poll, wait for the next batch from now, persist the local cursor, and exit 0; pass `-f`/`--follow` only for interactive terminal tailing or streaming Monitor hosts):

@@ -523,6 +523,34 @@ def test_normalize_event_omits_empty_action_and_data_and_applies_fallbacks() -> 
     }
 
 
+def test_normalize_event_surfaces_object_id_and_additional_information_fields() -> None:
+    raw_row = {
+        "___id": "ev-split-1",
+        "___time": "2026-12-11T19:00:00Z",
+        "System.RuleName": "Engagement Drop",
+        "System.ObjectId": "camp-42",
+        "System.ActionType": "Email",
+        "System.Action.Email.Headline": "Engagement Drop (engagement_time_sec decreases by 20%)",
+        "campaign_id": "camp-42",
+        "engagement_time_sec": 18.4,
+    }
+
+    normalized = normalize_event(raw_row, fallback_rule_id=RULE_ID)
+    assert normalized == {
+        "rule": "Engagement Drop",
+        "timestamp": "2026-12-11T19:00:00Z",
+        "objectId": "camp-42",
+        "action": {
+            "type": "Email",
+            "headline": "Engagement Drop (engagement_time_sec decreases by 20%)",
+        },
+        "data": {
+            "campaign_id": "camp-42",
+            "engagement_time_sec": 18.4,
+        },
+    }
+
+
 def test_subscribe_raw_flag_emits_verbatim_server_row(tmp_path: Path) -> None:
     store = CursorStore(base_dir=str(tmp_path / "events"))
     raw_event = {

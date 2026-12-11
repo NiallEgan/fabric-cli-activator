@@ -145,6 +145,10 @@ def normalize_event(
     if _is_present(timestamp):
         normalized["timestamp"] = timestamp
 
+    object_id = event.get("System.ObjectId")
+    if _is_present(object_id):
+        normalized["objectId"] = object_id
+
     action: dict[str, Any] = {}
     action_type = event.get("System.ActionType")
     action_type_str = str(action_type) if _is_present(action_type) else None

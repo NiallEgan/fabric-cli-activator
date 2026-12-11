@@ -1661,13 +1661,28 @@ def _render_argument(argument: dict[str, Any], by_id: dict[str, Any]) -> Any:
         )
         target = by_id.get(target_id) if isinstance(target_id, str) else None
         return "{" + str(_entity_payload(target or {}).get("name") or target_id) + "}"
+    if argument.get("kind") == "NameReferencePair" and isinstance(
+        argument.get("arguments"), list
+    ):
+        pair_args = {
+            child.get("name"): _render_argument(child, by_id)
+            for child in argument["arguments"]
+            if isinstance(child, dict)
+        }
+        return f"{pair_args.get('name')}={pair_args.get('reference')}"
     if isinstance(argument.get("values"), list):
         parts = [
             _render_argument(value, by_id)
             for value in argument["values"]
             if isinstance(value, dict)
         ]
-        if argument.get("name") in {"sentTo", "copyTo", "bCCTo", "recipients"}:
+        if argument.get("name") in {
+            "sentTo",
+            "copyTo",
+            "bCCTo",
+            "recipients",
+            "additionalInformation",
+        }:
             return ", ".join(str(part) for part in parts)
         return "".join(str(part) for part in parts)
     if isinstance(argument.get("arguments"), list):
@@ -1917,6 +1932,7 @@ def _has_shorthand_rule_options(args: Namespace) -> bool:
                 "rule_name",
                 "when",
                 "sustained_for",
+                "split_by",
                 "subject",
                 "headline",
                 "message",
@@ -1924,6 +1940,7 @@ def _has_shorthand_rule_options(args: Namespace) -> bool:
         )
         or bool(getattr(args, "on_each_event", False))
         or bool(getattr(args, "notify_emails", None))
+        or bool(getattr(args, "include_fields", None))
     )
 
 
@@ -1933,13 +1950,22 @@ def _validate_rule_input_mode(args: Namespace) -> None:
     if entities_json is not None and has_shorthand:
         raise _invalid_input(
             "Cannot combine <entities-json> with shorthand rule flags "
-            "(--name, --when, --for, --on-each-event, --notify, --subject, --headline, --message)."
+            "(--name, --when, --for, --split-by, --include-field, --on-each-event, "
+            "--notify, --subject, --headline, --message)."
         )
     if entities_json is not None:
         return
     when_expr = getattr(args, "when", None)
     on_each_event = bool(getattr(args, "on_each_event", False))
     sustained_for = getattr(args, "sustained_for", None)
+    split_by = getattr(args, "split_by", None)
+    include_fields = getattr(args, "include_fields", None)
+    if split_by is not None and (not isinstance(split_by, str) or not split_by.strip()):
+        raise _invalid_input("--split-by must be a non-empty field name.")
+    if include_fields is not None:
+        for entry in include_fields:
+            if not isinstance(entry, str) or not entry.strip():
+                raise _invalid_input("--include-field must be a non-empty field name.")
     if when_expr is not None and on_each_event:
         raise _invalid_input(
             "Cannot combine --when with --on-each-event; choose one trigger condition."
@@ -2130,7 +2156,30 @@ def _build_email_action_row(
     subject: str,
     headline: str,
     message: str,
+    additional_info: list[tuple[str, str]] | None = None,
 ) -> dict[str, Any]:
+    additional_info_values: list[dict[str, Any]] = [
+        {
+            "type": "complex",
+            "kind": "NameReferencePair",
+            "arguments": [
+                {"name": "name", "type": "string", "value": label},
+                {
+                    "name": "reference",
+                    "kind": "AttributeReference",
+                    "type": "complexReference",
+                    "arguments": [
+                        {
+                            "name": "entityId",
+                            "type": "string",
+                            "value": attr_id,
+                        }
+                    ],
+                },
+            ],
+        }
+        for label, attr_id in (additional_info or [])
+    ]
     return {
         "name": "EmailBinding",
         "kind": "EmailMessage",
@@ -2156,11 +2205,238 @@ def _build_email_action_row(
                 "type": "array",
                 "values": [{"type": "string", "value": message}],
             },
-            {"name": "additionalInformation", "type": "array", "values": []},
+            {
+                "name": "additionalInformation",
+                "type": "array",
+                "values": additional_info_values,
+            },
             {"name": "bCCTo", "type": "array", "values": []},
             {"name": "copyTo", "type": "array", "values": []},
         ],
     }
+
+
+def _build_basic_event_attribute_entity(
+    *,
+    entity_id: str,
+    display_name: str,
+    field_name: str,
+    event_ref_id: str,
+    parent_object: dict[str, str],
+    type_op: str,
+) -> dict[str, Any]:
+    return {
+        "uniqueIdentifier": entity_id,
+        "type": "timeSeriesView-v1",
+        "payload": {
+            "name": display_name,
+            "parentObject": copy.deepcopy(parent_object),
+            "definition": {
+                "type": "Attribute",
+                "instance": {
+                    "templateId": "BasicEventAttribute",
+                    "templateVersion": "1.2.4",
+                    "steps": [
+                        {
+                            "name": "EventSelectStep",
+                            "id": str(uuid.uuid4()),
+                            "rows": [
+                                {
+                                    "name": "EventSelector",
+                                    "kind": "Event",
+                                    "arguments": [
+                                        {
+                                            "name": "event",
+                                            "kind": "EventReference",
+                                            "type": "complex",
+                                            "arguments": [
+                                                {
+                                                    "name": "entityId",
+                                                    "type": "string",
+                                                    "value": event_ref_id,
+                                                }
+                                            ],
+                                        }
+                                    ],
+                                },
+                                {
+                                    "name": "EventFieldSelector",
+                                    "kind": "EventField",
+                                    "arguments": [
+                                        {
+                                            "name": "fieldName",
+                                            "type": "string",
+                                            "value": field_name,
+                                        }
+                                    ],
+                                },
+                            ],
+                        },
+                        {
+                            "name": "EventComputeStep",
+                            "id": str(uuid.uuid4()),
+                            "rows": [
+                                {
+                                    "name": "TypeAssertion",
+                                    "kind": "TypeAssertion",
+                                    "arguments": [
+                                        {
+                                            "name": "op",
+                                            "type": "string",
+                                            "value": type_op,
+                                        },
+                                        {
+                                            "name": "format",
+                                            "type": "string",
+                                            "value": "",
+                                        },
+                                    ],
+                                }
+                            ],
+                        },
+                    ],
+                },
+            },
+        },
+    }
+
+
+def _build_split_entities(
+    *,
+    object_name: str,
+    parent_object: dict[str, str],
+    split_field: str,
+) -> tuple[list[dict[str, Any]], str]:
+    identity_id = str(uuid.uuid4())
+    split_event_id = str(uuid.uuid4())
+    identity_entity = {
+        "uniqueIdentifier": identity_id,
+        "type": "timeSeriesView-v1",
+        "payload": {
+            "name": split_field,
+            "parentObject": copy.deepcopy(parent_object),
+            "definition": {
+                "type": "Attribute",
+                "instance": {
+                    "templateId": "IdentityPartAttribute",
+                    "templateVersion": "1.2.4",
+                    "steps": [
+                        {
+                            "name": "IdPartStep",
+                            "id": str(uuid.uuid4()),
+                            "rows": [
+                                {
+                                    "name": "TypeAssertion",
+                                    "kind": "TypeAssertion",
+                                    "arguments": [
+                                        {
+                                            "name": "op",
+                                            "type": "string",
+                                            "value": "Text",
+                                        },
+                                        {
+                                            "name": "format",
+                                            "type": "string",
+                                            "value": "",
+                                        },
+                                    ],
+                                }
+                            ],
+                        }
+                    ],
+                },
+            },
+        },
+    }
+    split_event_entity = {
+        "uniqueIdentifier": split_event_id,
+        "type": "timeSeriesView-v1",
+        "payload": {
+            "name": f"{object_name} events",
+            "parentObject": copy.deepcopy(parent_object),
+            "definition": {
+                "type": "Event",
+                "instance": {
+                    "templateId": "SplitEvent",
+                    "templateVersion": "1.2.4",
+                    "steps": [
+                        {
+                            "name": "SplitEventStep",
+                            "id": str(uuid.uuid4()),
+                            "rows": [
+                                {
+                                    "name": "EventSelector",
+                                    "kind": "Event",
+                                    "arguments": [
+                                        {
+                                            "name": "event",
+                                            "kind": "EventReference",
+                                            "type": "complex",
+                                            "arguments": [
+                                                {
+                                                    "name": "entityId",
+                                                    "type": "string",
+                                                    "value": _SOURCE_EVENT_PLACEHOLDER,
+                                                }
+                                            ],
+                                        }
+                                    ],
+                                },
+                                {
+                                    "name": "FieldIdMapping",
+                                    "kind": "FieldIdMapping",
+                                    "arguments": [
+                                        {
+                                            "name": "fieldName",
+                                            "type": "string",
+                                            "value": split_field,
+                                        },
+                                        {
+                                            "name": "idPart",
+                                            "kind": "AttributeReference",
+                                            "type": "complex",
+                                            "arguments": [
+                                                {
+                                                    "name": "entityId",
+                                                    "type": "string",
+                                                    "value": identity_id,
+                                                }
+                                            ],
+                                        },
+                                    ],
+                                },
+                                {
+                                    "name": "SplitEventOptions",
+                                    "kind": "EventOptions",
+                                    "arguments": [
+                                        {
+                                            "name": "isAuthoritative",
+                                            "type": "boolean",
+                                            "value": True,
+                                        }
+                                    ],
+                                },
+                            ],
+                        }
+                    ],
+                },
+            },
+        },
+    }
+    return [identity_entity, split_event_entity], split_event_id
+
+
+def _normalize_include_fields(raw_fields: Any) -> list[str]:
+    if not raw_fields:
+        return []
+    result: list[str] = []
+    for entry in raw_fields:
+        if not isinstance(entry, str) or not entry.strip():
+            raise _invalid_input("--include-field must be a non-empty field name.")
+        cleaned = entry.strip()
+        if cleaned not in result:
+            result.append(cleaned)
+    return result
 
 
 def _build_shorthand_entities(
@@ -2172,6 +2448,13 @@ def _build_shorthand_entities(
     rule_name = str(args.rule_name).strip()
     recipients = _resolve_notify_recipients(args)
     on_each_event = bool(getattr(args, "on_each_event", False))
+    raw_split_by = getattr(args, "split_by", None)
+    split_field: str | None = None
+    if raw_split_by is not None:
+        if not isinstance(raw_split_by, str) or not raw_split_by.strip():
+            raise _invalid_input("--split-by must be a non-empty field name.")
+        split_field = raw_split_by.strip()
+    include_fields = _normalize_include_fields(getattr(args, "include_fields", None))
     subject_override = getattr(args, "subject", None)
     headline_override = getattr(args, "headline", None)
     message_override = getattr(args, "message", None)
@@ -2182,6 +2465,12 @@ def _build_shorthand_entities(
     ):
         if val is not None and (not isinstance(val, str) or not val.strip()):
             raise _invalid_input(f"{flag} must be a non-empty string.")
+
+    object_name = (
+        source.name.strip()
+        if isinstance(getattr(source, "name", None), str) and source.name.strip()
+        else rule_name
+    )
 
     if on_each_event:
         subject = (
@@ -2200,75 +2489,138 @@ def _build_shorthand_entities(
             else f"Rule '{rule_name}' triggered on an incoming event from '{source.path}'."
         )
         rule_id = str(uuid.uuid4())
-        return [
-            {
-                "uniqueIdentifier": rule_id,
-                "type": "timeSeriesView-v1",
-                "payload": {
-                    "name": rule_name,
-                    "definition": {
-                        "type": "Rule",
-                        "instance": {
-                            "templateId": "EventTrigger",
-                            "templateVersion": "1.2.4",
-                            "steps": [
+        entities: list[dict[str, Any]] = []
+        additional_info: list[tuple[str, str]] = []
+        event_ref_id = _SOURCE_EVENT_PLACEHOLDER
+        rule_parent_object: dict[str, str] | None = None
+
+        if split_field is not None or include_fields:
+            object_id = str(uuid.uuid4())
+            rule_parent_object = {"targetUniqueIdentifier": object_id}
+            entities.append(
+                {
+                    "uniqueIdentifier": object_id,
+                    "type": "timeSeriesView-v1",
+                    "payload": {
+                        "name": object_name,
+                        "definition": {"type": "Object"},
+                    },
+                }
+            )
+            seen_info_fields: set[str] = set()
+            if split_field is not None:
+                split_entities, split_event_id = _build_split_entities(
+                    object_name=object_name,
+                    parent_object=rule_parent_object,
+                    split_field=split_field,
+                )
+                entities.extend(split_entities)
+                event_ref_id = split_event_id
+                split_attr_id = str(uuid.uuid4())
+                entities.append(
+                    _build_basic_event_attribute_entity(
+                        entity_id=split_attr_id,
+                        display_name=f"{split_field} value",
+                        field_name=split_field,
+                        event_ref_id=event_ref_id,
+                        parent_object=rule_parent_object,
+                        type_op="Text",
+                    )
+                )
+                additional_info.append((split_field, split_attr_id))
+                seen_info_fields.add(split_field)
+
+            for extra_field in include_fields:
+                if extra_field in seen_info_fields:
+                    continue
+                extra_attr_id = str(uuid.uuid4())
+                entities.append(
+                    _build_basic_event_attribute_entity(
+                        entity_id=extra_attr_id,
+                        display_name=extra_field,
+                        field_name=extra_field,
+                        event_ref_id=event_ref_id,
+                        parent_object=rule_parent_object,
+                        type_op="Text",
+                    )
+                )
+                additional_info.append((extra_field, extra_attr_id))
+                seen_info_fields.add(extra_field)
+
+        rule_payload: dict[str, Any] = {
+            "name": rule_name,
+            "definition": {
+                "type": "Rule",
+                "instance": {
+                    "templateId": "EventTrigger",
+                    "templateVersion": "1.2.4",
+                    "steps": [
+                        {
+                            "name": "FieldsDefaultsStep",
+                            "id": str(uuid.uuid4()),
+                            "rows": [
                                 {
-                                    "name": "FieldsDefaultsStep",
-                                    "id": str(uuid.uuid4()),
-                                    "rows": [
+                                    "name": "EventSelector",
+                                    "kind": "Event",
+                                    "arguments": [
                                         {
-                                            "name": "EventSelector",
-                                            "kind": "Event",
+                                            "name": "event",
+                                            "kind": "EventReference",
+                                            "type": "complex",
                                             "arguments": [
                                                 {
-                                                    "name": "event",
-                                                    "kind": "EventReference",
-                                                    "type": "complex",
-                                                    "arguments": [
-                                                        {
-                                                            "name": "entityId",
-                                                            "type": "string",
-                                                            "value": _SOURCE_EVENT_PLACEHOLDER,
-                                                        }
-                                                    ],
+                                                    "name": "entityId",
+                                                    "type": "string",
+                                                    "value": event_ref_id,
                                                 }
                                             ],
                                         }
                                     ],
-                                },
-                                {
-                                    "name": "EventDetectStep",
-                                    "id": str(uuid.uuid4()),
-                                    "rows": [
-                                        {
-                                            "name": "OnEveryValue",
-                                            "kind": "OnEveryValue",
-                                            "arguments": [],
-                                        }
-                                    ],
-                                },
-                                {
-                                    "name": "ActStep",
-                                    "id": str(uuid.uuid4()),
-                                    "rows": [
-                                        _build_email_action_row(
-                                            recipients=recipients,
-                                            subject=subject,
-                                            headline=headline,
-                                            message=message_body,
-                                        )
-                                    ],
-                                },
+                                }
                             ],
                         },
-                        "settings": {
-                            "shouldRun": True,
-                            "shouldApplyRuleOnUpdate": False,
+                        {
+                            "name": "EventDetectStep",
+                            "id": str(uuid.uuid4()),
+                            "rows": [
+                                {
+                                    "name": "OnEveryValue",
+                                    "kind": "OnEveryValue",
+                                    "arguments": [],
+                                }
+                            ],
                         },
-                    },
+                        {
+                            "name": "ActStep",
+                            "id": str(uuid.uuid4()),
+                            "rows": [
+                                _build_email_action_row(
+                                    recipients=recipients,
+                                    subject=subject,
+                                    headline=headline,
+                                    message=message_body,
+                                    additional_info=additional_info,
+                                )
+                            ],
+                        },
+                    ],
                 },
+                "settings": {
+                    "shouldRun": True,
+                    "shouldApplyRuleOnUpdate": False,
+                },
+            },
+        }
+        if rule_parent_object is not None:
+            rule_payload["parentObject"] = copy.deepcopy(rule_parent_object)
+        entities.append(
+            {
+                "uniqueIdentifier": rule_id,
+                "type": "timeSeriesView-v1",
+                "payload": rule_payload,
             }
-        ]
+        )
+        return entities
 
     default_field = (
         powerbi_settings["measure_name"]
@@ -2376,13 +2728,9 @@ def _build_shorthand_entities(
     object_id = str(uuid.uuid4())
     attribute_id = str(uuid.uuid4())
     rule_id = str(uuid.uuid4())
-    object_name = (
-        source.name.strip()
-        if isinstance(getattr(source, "name", None), str) and source.name.strip()
-        else rule_name
-    )
     parent_object = {"targetUniqueIdentifier": object_id}
-    return [
+
+    result_entities: list[dict[str, Any]] = [
         {
             "uniqueIdentifier": object_id,
             "type": "timeSeriesView-v1",
@@ -2390,81 +2738,69 @@ def _build_shorthand_entities(
                 "name": object_name,
                 "definition": {"type": "Object"},
             },
-        },
-        {
-            "uniqueIdentifier": attribute_id,
-            "type": "timeSeriesView-v1",
-            "payload": {
-                "name": field_name,
-                "parentObject": copy.deepcopy(parent_object),
-                "definition": {
-                    "type": "Attribute",
-                    "instance": {
-                        "templateId": "BasicEventAttribute",
-                        "templateVersion": "1.2.4",
-                        "steps": [
-                            {
-                                "name": "EventSelectStep",
-                                "id": str(uuid.uuid4()),
-                                "rows": [
-                                    {
-                                        "name": "EventSelector",
-                                        "kind": "Event",
-                                        "arguments": [
-                                            {
-                                                "name": "event",
-                                                "kind": "EventReference",
-                                                "type": "complex",
-                                                "arguments": [
-                                                    {
-                                                        "name": "entityId",
-                                                        "type": "string",
-                                                        "value": _SOURCE_EVENT_PLACEHOLDER,
-                                                    }
-                                                ],
-                                            }
-                                        ],
-                                    },
-                                    {
-                                        "name": "EventFieldSelector",
-                                        "kind": "EventField",
-                                        "arguments": [
-                                            {
-                                                "name": "fieldName",
-                                                "type": "string",
-                                                "value": field_name,
-                                            }
-                                        ],
-                                    },
-                                ],
-                            },
-                            {
-                                "name": "EventComputeStep",
-                                "id": str(uuid.uuid4()),
-                                "rows": [
-                                    {
-                                        "name": "TypeAssertion",
-                                        "kind": "TypeAssertion",
-                                        "arguments": [
-                                            {
-                                                "name": "op",
-                                                "type": "string",
-                                                "value": "Number",
-                                            },
-                                            {
-                                                "name": "format",
-                                                "type": "string",
-                                                "value": "",
-                                            },
-                                        ],
-                                    }
-                                ],
-                            },
-                        ],
-                    },
-                },
-            },
-        },
+        }
+    ]
+    event_ref_id = _SOURCE_EVENT_PLACEHOLDER
+    additional_info = []
+    seen_fields: set[str] = set()
+
+    if split_field is not None:
+        split_entities, split_event_id = _build_split_entities(
+            object_name=object_name,
+            parent_object=parent_object,
+            split_field=split_field,
+        )
+        result_entities.extend(split_entities)
+        event_ref_id = split_event_id
+        if split_field != field_name:
+            split_attr_id = str(uuid.uuid4())
+            result_entities.append(
+                _build_basic_event_attribute_entity(
+                    entity_id=split_attr_id,
+                    display_name=f"{split_field} value",
+                    field_name=split_field,
+                    event_ref_id=event_ref_id,
+                    parent_object=parent_object,
+                    type_op="Text",
+                )
+            )
+            additional_info.append((split_field, split_attr_id))
+            seen_fields.add(split_field)
+
+    metric_display_name = (
+        f"{field_name} value" if split_field == field_name else field_name
+    )
+    result_entities.append(
+        _build_basic_event_attribute_entity(
+            entity_id=attribute_id,
+            display_name=metric_display_name,
+            field_name=field_name,
+            event_ref_id=event_ref_id,
+            parent_object=parent_object,
+            type_op="Number",
+        )
+    )
+    additional_info.append((field_name, attribute_id))
+    seen_fields.add(field_name)
+
+    for extra_field in include_fields:
+        if extra_field in seen_fields:
+            continue
+        extra_attr_id = str(uuid.uuid4())
+        result_entities.append(
+            _build_basic_event_attribute_entity(
+                entity_id=extra_attr_id,
+                display_name=extra_field,
+                field_name=extra_field,
+                event_ref_id=event_ref_id,
+                parent_object=parent_object,
+                type_op="Text",
+            )
+        )
+        additional_info.append((extra_field, extra_attr_id))
+        seen_fields.add(extra_field)
+
+    result_entities.append(
         {
             "uniqueIdentifier": rule_id,
             "type": "timeSeriesView-v1",
@@ -2518,6 +2854,7 @@ def _build_shorthand_entities(
                                         subject=subject,
                                         headline=headline,
                                         message=message_body,
+                                        additional_info=additional_info,
                                     )
                                 ],
                             },
@@ -2529,8 +2866,9 @@ def _build_shorthand_entities(
                     },
                 },
             },
-        },
-    ]
+        }
+    )
+    return result_entities
 
 
 def _resolve_input_entities(

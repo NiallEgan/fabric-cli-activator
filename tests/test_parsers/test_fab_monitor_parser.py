@@ -537,6 +537,8 @@ def test_monitor_create_and_list_help_text_and_json_success(
     create_text = " ".join(capsys.readouterr().out.split())
     assert "$sourceEvent" in create_text
     assert "--for" in create_text
+    assert "--split-by" in create_text
+    assert "--include-field" in create_text
     assert "decreases|increases|changes by" in create_text
     assert "--dry-run" in create_text
     assert "monitor_path" in create_text
@@ -555,6 +557,8 @@ def test_monitor_create_and_list_help_text_and_json_success(
         "--name",
         "--when",
         "--for",
+        "--split-by",
+        "--include-field",
         "--on-each-event",
         "--notify",
         "--subject",
@@ -672,4 +676,33 @@ def test_monitor_create_parser_for_duration_flag_success(
     assert args.rule_name == "Sustained Angry Ratio"
     assert args.when == "angry_to_like_ratio >= 1"
     assert args.sustained_for == "20m"
+    assert args.split_by is None
+    assert args.include_fields is None
     assert args.dry_run is True
+
+
+def test_monitor_create_parser_split_by_and_include_field_flags_success(
+    parser: CustomArgumentParser,
+) -> None:
+    args = parser.parse_args(
+        [
+            "monitor",
+            "create",
+            "Operations.Workspace/Events.Eventstream",
+            "--name",
+            "Engagement Drop",
+            "--when",
+            "engagement_time_sec decreases by 20%",
+            "--split-by",
+            "campaign_id",
+            "--include-field",
+            "region",
+            "--include-field",
+            "channel",
+        ]
+    )
+    assert args.entities_json is None
+    assert args.rule_name == "Engagement Drop"
+    assert args.when == "engagement_time_sec decreases by 20%"
+    assert args.split_by == "campaign_id"
+    assert args.include_fields == ["region", "channel"]
