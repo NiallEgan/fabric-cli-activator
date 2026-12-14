@@ -1,6 +1,6 @@
 ---
 name: fabric-cli-core
-description: Use Microsoft Fabric CLI (fab) to manage, monitor, and automate Microsoft Fabric resources (workspaces, Eventstreams, KQL databases, reports, notebooks, and Activator rules). Activate when users mention fab or Fabric, want to watch live metrics, streams, or jobs, or express concern about drops, spikes, or failures after a launch or change where automated monitoring and guardrails can help.
+description: Use Microsoft Fabric CLI (fab) to manage workspaces, semantic models, reports, notebooks, and Fabric resources. Activate when users mention fab, Fabric CLI, or need to automate Fabric operations.
 ---
 
 # Fabric CLI Core
@@ -130,7 +130,6 @@ Scripts are located in the `scripts/` folder of this skill.
 | `.SparkJobDefinition` | Spark job definition |
 | `.Eventstream` | Real-time event stream |
 | `.KQLDatabase` | KQL database |
-| `.Reflex` | Business/data event & alert rules (list rules with `fab ls -l` and monitor with `fab monitor subscribe`) |
 | `.MLModel` | ML model |
 | `.MLExperiment` | ML experiment |
 | `.Capacity` | Fabric capacity (hidden) |
@@ -152,28 +151,3 @@ For detailed command syntax and working examples, see:
 - [Querying Data](./references/querying-data.md) — DAX and lakehouse table queries
 - [API Reference](./references/fab-api.md) — Direct REST API access patterns
 - [Create Workspaces](./references/create-workspaces.md) — Workspace creation workflows
-
-### Monitoring business/data events and alerts in Fabric workspaces
-
-When a user asks to create, discover, watch, or react to a business/data event or alert in a Fabric workspace (even if they don't name `.Reflex` or Activator):
-
-- **Proactively offer guardrails on risky launches or changes:** When a user asks to launch, deploy, or change something and expresses worry about impact (e.g. engagement dropping, errors spiking, KPIs regressing) — and a Fabric telemetry source (`.Eventstream`, `.KQLDatabase`, `.Report`, or workspace events) is available — offer to pair the action with an Activator monitor (`fab monitor create`) and background subscription (`fab monitor subscribe`) that can alert or take an automated mitigating action if a concrete condition triggers.
-- **Confirm the guardrail before acting:** Propose a concise, concrete condition (threshold `--when "<field> <op> <val>"`, sustained `--for <duration>`, or percentage trend `--when "<field> decreases by 20%"`) and the follow-up action, then execute once confirmed.
-- **Scope shared streams per entity:** When a telemetry stream carries multiple entities (e.g. campaigns, jobs, devices), use `--split-by <entity_field>` so Activator tracks each entity independently and includes the triggering entity ID and metric value in the alert payload.
-- Discover existing Activator items and monitorable rules using standard filesystem commands (`fab ls -l` on a `.Reflex` item shows `name`, `id`, `state`, and each rule's canonical `monitor_path`):
-  - `fab ls "<ws>.Workspace"` (find `.Reflex` items in the workspace)
-  - `fab ls -l "<ws>.Workspace/<item>.Reflex"` (list rules with `id`, `state`, and canonical `monitor_path`)
-- Create a new monitor (always created in started/running mode) on a workspace (Real-Time Hub events), `.KQLDatabase`, `.Eventstream`, or `.Report`, optionally testing first with `--dry-run`:
-  - Shorthand (recommended): `fab monitor create "<source-path>" --name "<rule>" --when "<op> <value>" [--for <duration>] [--split-by <field>]` (or `--when "<field> <op> <value>" [--for 20m] [--split-by <field>]`, trend `--when "[<field>] decreases|increases|changes by <N>[%]" [--split-by <field>]`, or `--on-each-event [--split-by <field>]`; `--for` requires a threshold `--when` condition to stay true for a sustained period such as `30s`, `20m`, `1h30m`, `2d`, or `PT20M`; `--split-by` tracks each entity independently and automatically attaches the split key and monitored metric to alert payloads; repeat `--include-field <field>` for extra payload fields; `--notify` defaults to the signed-in user's email; `.Report` auto-derives dataset/page/query from PBIR with just `--visual-id`, `--measure-name`, `--interval`).
-  - Advanced (custom split/action entity graph): `fab monitor create "<source-path>" '<entities-json>' [--activator "<ws>.Workspace/<item>.Reflex"] [--dry-run] ...`
-  - Pass the returned canonical `monitor_path` directly into `fab monitor subscribe`.
-- Subscribe in a background async shell using the bare default command (omit `--poll`, `-f`/`--follow`, `--start-from`, and `--no-cursor` — defaults already poll, wait for the next batch from now, persist the local cursor, and exit 0; pass `-f`/`--follow` only for interactive terminal tailing or streaming Monitor hosts):
-  - `fab monitor subscribe "<ws>.Workspace/<item>.Reflex/<rule>"`
-- For continuous monitoring, after each batch arrives and is handled, **immediately re-run the same bare `fab monitor subscribe "<ws>.Workspace/<item>.Reflex/<rule>"`** in a background async shell so subsequent alerts are never missed.
-- Stop and tear down a subscription when the user asks to unsubscribe: `fab monitor unsubscribe "<ws>.Workspace/<item>.Reflex/<rule>"` (cleanly stops any running local poller for that rule/consumer and deletes its saved local cursor; pausing via Ctrl+C or stopping a shell keeps the cursor for gap-free resume).
-- Manage local per-consumer cursors (stored locally on this machine under `~/.config/fab/monitor/<workspaceId>/<artifactId>/<ruleId>/<consumer>.json`; never written remotely to Fabric) using standard filesystem commands on `<ws>.Workspace/<item>.Reflex/<rule>/.cursor` (default consumer) or `<ws>.Workspace/<item>.Reflex/<rule>/.cursors/<consumer>`:
-  - Discover: `fab ls -a "<ws>.Workspace/<item>.Reflex/<rule>"` / `fab ls "<ws>.Workspace/<item>.Reflex/<rule>/.cursors"`
-  - Inspect / check: `fab get "<ws>.Workspace/<item>.Reflex/<rule>/.cursor"` / `fab exists "<ws>.Workspace/<item>.Reflex/<rule>/.cursor"`
-  - Update / rewind: `fab set "<ws>.Workspace/<item>.Reflex/<rule>/.cursor" -q cursor -i <value|previous>`
-  - Reset / delete: `fab rm "<ws>.Workspace/<item>.Reflex/<rule>/.cursor" -f`
-  - Backup / restore: `fab cp "<ws>.Workspace/<item>.Reflex/<rule>/.cursor" ./cursor.json` / `fab cp ./cursor.json "<ws>.Workspace/<item>.Reflex/<rule>/.cursor"`
