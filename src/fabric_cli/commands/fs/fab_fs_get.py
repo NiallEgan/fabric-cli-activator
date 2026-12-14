@@ -3,9 +3,6 @@
 
 from argparse import Namespace
 
-from fabric_cli.commands.fs.get import (
-    fab_fs_get_business_event as get_business_event,
-)
 from fabric_cli.commands.fs.get import fab_fs_get_capacity as get_capacity
 from fabric_cli.commands.fs.get import fab_fs_get_connection as get_connection
 from fabric_cli.commands.fs.get import fab_fs_get_domain as get_domain
@@ -32,7 +29,6 @@ from fabric_cli.core.fab_types import (
 )
 from fabric_cli.core.hiearchy.fab_folder import Folder
 from fabric_cli.core.hiearchy.fab_hiearchy import (
-    EventSchemaSetBusinessEvent,
     FabricElement,
     Item,
     OneLakeItem,
@@ -63,8 +59,6 @@ def exec_command(args: Namespace, context: FabricElement) -> None:
             get_onelake.onelake_shortcut(context, args)
         else:
             get_onelake.onelake_resource(context, args)
-    elif isinstance(context, EventSchemaSetBusinessEvent):
-        get_business_event.exec(context, args)
     elif isinstance(context, ReflexCursor):
         get_reflex_cursor.exec(context, args)
     elif isinstance(context, Folder):

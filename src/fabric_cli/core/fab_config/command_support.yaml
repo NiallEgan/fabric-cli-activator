@@ -127,7 +127,6 @@ commands:
           - onelake
           - reflex_rule
           - reflex_cursors_container
-          - business_event
         supported_items:
           - lakehouse
           - spark_job_definition
@@ -136,7 +135,6 @@ commands:
           - mirrored_database
           - semantic_model
           - reflex
-          - event_schema_set
           - capacity
           - domain
           - spark_pool
@@ -280,9 +278,6 @@ commands:
           - onelake
           - reflex_rule
           - reflex_cursors_container
-          - business_event
-        supported_items:
-          - event_schema_set
       exists:
         supported_elements:
           - workspace
@@ -291,9 +286,7 @@ commands:
           - folder
           - reflex_rule
           - reflex_cursor
-          - business_event
         supported_items:
-          - event_schema_set
           - spark_pool
           - capacity
           - managed_identity
@@ -391,9 +384,7 @@ commands:
           - onelake 
           - folder
           - reflex_cursor
-          - business_event
         supported_items:
-          - event_schema_set
           - sparkpool
           - capacity
           - managed_private_endpoint

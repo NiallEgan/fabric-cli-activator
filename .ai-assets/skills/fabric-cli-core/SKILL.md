@@ -1,6 +1,6 @@
 ---
 name: fabric-cli-core
-description: Use Microsoft Fabric CLI (fab) to manage, monitor, and automate Microsoft Fabric resources (workspaces, Eventstreams, KQL databases, reports, notebooks, Activator rules, and Business Events). Activate when users mention fab or Fabric, want to watch live metrics, streams, or jobs, or express concern about drops, spikes, or failures after a launch or change where automated monitoring and guardrails can help.
+description: Use Microsoft Fabric CLI (fab) to manage, monitor, and automate Microsoft Fabric resources (workspaces, Eventstreams, KQL databases, reports, notebooks, and Activator rules). Activate when users mention fab or Fabric, want to watch live metrics, streams, or jobs, or express concern about drops, spikes, or failures after a launch or change where automated monitoring and guardrails can help.
 ---
 
 # Fabric CLI Core
@@ -129,7 +129,6 @@ Scripts are located in the `scripts/` folder of this skill.
 | `.DataPipeline` | Data pipeline |
 | `.SparkJobDefinition` | Spark job definition |
 | `.Eventstream` | Real-time event stream |
-| `.EventSchemaSet` | Event schema sets & Business Events (explore with `fab ls`/`fab get`/`fab exists`) |
 | `.KQLDatabase` | KQL database |
 | `.Reflex` | Business/data event & alert rules (discover and monitor with `fab monitor list` / `fab monitor subscribe`) |
 | `.MLModel` | ML model |
@@ -165,10 +164,6 @@ When a user asks to create, discover, watch, or react to a business/data event o
   - `fab monitor list "<ws>.Workspace"`
   - `fab monitor list "<ws>.Workspace/<source>.KQLDatabase"` (or `.Eventstream` / `.Report`)
   - `fab monitor list "<ws>.Workspace/<item>.Reflex"`
-- Discover and inspect Business Events inside `.EventSchemaSet` items symmetrically via filesystem commands:
-  - `fab ls [-l] "<ws>.Workspace/<item>.EventSchemaSet"` — lists Business Events (`category == "BusinessEventType"`), with `category`, `fully_qualified_id`, and optional `description`/`schema_version` under `-l`
-  - `fab get "<ws>.Workspace/<item>.EventSchemaSet/<eventTypeName>" [--json] [-q <jmespath>]` — returns Business Event metadata and its Avro schema
-  - `fab exists "<ws>.Workspace/<item>.EventSchemaSet/<eventTypeName>"`
 - Create a new monitor (always created in started/running mode) on a workspace (Real-Time Hub events), `.KQLDatabase`, `.Eventstream`, or `.Report`, optionally testing first with `--dry-run`:
   - Shorthand (recommended): `fab monitor create "<source-path>" --name "<rule>" --when "<op> <value>" [--for <duration>] [--split-by <field>]` (or `--when "<field> <op> <value>" [--for 20m] [--split-by <field>]`, trend `--when "[<field>] decreases|increases|changes by <N>[%]" [--split-by <field>]`, or `--on-each-event [--split-by <field>]`; `--for` requires a threshold `--when` condition to stay true for a sustained period such as `30s`, `20m`, `1h30m`, `2d`, or `PT20M`; `--split-by` tracks each entity independently and automatically attaches the split key and monitored metric to alert payloads; repeat `--include-field <field>` for extra payload fields; `--notify` defaults to the signed-in user's email; `.Report` auto-derives dataset/page/query from PBIR with just `--visual-id`, `--measure-name`, `--interval`).
   - Advanced (custom split/action entity graph): `fab monitor create "<source-path>" '<entities-json>' [--activator "<ws>.Workspace/<item>.Reflex"] [--dry-run] ...`

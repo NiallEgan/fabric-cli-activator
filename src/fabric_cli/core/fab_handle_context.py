@@ -25,7 +25,6 @@ from fabric_cli.core.fab_types import (
 )
 from fabric_cli.core.hiearchy.fab_folder import Folder
 from fabric_cli.core.hiearchy.fab_hiearchy import (
-    EventSchemaSetBusinessEvent,
     FabricElement,
     Item,
     LocalPath,
@@ -668,10 +667,6 @@ def _handle_path_in_item(
         return _handle_path_in_reflex(
             path_part, path_parts, item, context, raise_error, supports_local_path
         )
-    if item.item_type == ItemType.EVENT_SCHEMA_SET:
-        return _handle_path_in_event_schema_set(
-            path_part, path_parts, item, context, raise_error, supports_local_path
-        )
 
     # Get the folders of the item
     item_folders = item.get_folders()
@@ -789,60 +784,6 @@ def _handle_path_in_reflex_cursors(
     )
     cursor = ReflexCursor(consumer, container, is_shorthand=False)
     context.append(cursor)
-    return process_path_part(path_parts, context, raise_error, supports_local_path)
-
-
-def _handle_path_in_event_schema_set(
-    path_part: str,
-    path_parts: deque[str],
-    item: Item,
-    context: deque[FabricElement],
-    raise_error: bool,
-    supports_local_path: bool = False,
-) -> FabricElement:
-    if path_part.startswith("."):
-        raise FabricCLIError(
-            ErrorMessages.Monitor.missing_business_event_name(
-                f"{item.path}/{path_part}"
-            ),
-            fab_constant.ERROR_INVALID_PATH,
-        )
-
-    from fabric_cli.commands.monitor.fab_event_schema_set import (
-        resolve_business_event_info,
-    )
-
-    try:
-        event_info = resolve_business_event_info(
-            workspace_id=item.workspace.id,
-            schema_set_id=item.id,
-            event_ref=path_part,
-            item_path=item.path,
-        )
-        business_event = EventSchemaSetBusinessEvent(
-            event_info.name,
-            event_info.fully_qualified_id,
-            item,
-            category=event_info.category,
-            description=event_info.description,
-            event_format=event_info.event_format,
-            schema_format=event_info.schema_format,
-            schema_version=event_info.schema_version,
-            schema=event_info.schema,
-            envelope_metadata=event_info.envelope_metadata,
-        )
-    except FabricCLIError as e:
-        if (
-            not raise_error
-            and not supports_local_path
-            and len(path_parts) == 0
-            and e.status_code == fab_constant.ERROR_NOT_FOUND
-        ):
-            business_event = EventSchemaSetBusinessEvent(path_part, None, item)
-        else:
-            raise
-
-    context.append(business_event)
     return process_path_part(path_parts, context, raise_error, supports_local_path)
 
 

@@ -12,6 +12,7 @@ from unittest.mock import patch
 import pytest
 
 from fabric_cli.client.fab_api_event import RuleInfo
+from fabric_cli.commands.desc import fab_describe
 from fabric_cli.commands.fs import fab_fs as fs_cmd
 from fabric_cli.commands.fs import fab_fs_cd as fs_cd
 from fabric_cli.commands.fs import fab_fs_cp as fs_cp
@@ -673,3 +674,66 @@ def test_cp_reflex_cursor_to_local_and_restore_from_local_success(
             to_default,
         )
     assert exc_bad.value.status_code == fab_constant.ERROR_INVALID_INPUT
+
+
+def test_ls_long_reflex_duplicate_names_fallback_to_guid_and_unknown_state(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _, _, reflex = _make_hierarchy()
+    rules = [
+        RuleInfo(rule_id=RULE_ID, name="DupRule", state="Running"),
+        RuleInfo(rule_id=RULE_ID_2, name="DupRule", state=None),
+    ]
+    monkeypatch.setattr(
+        "fabric_cli.commands.fs.ls.fab_fs_ls_reflex.list_reflex_rules",
+        lambda ws_id, art_id, *, client=None: rules,
+    )
+    monkeypatch.setattr(
+        "fabric_cli.commands.fs.ls.fab_fs_ls_reflex._load_rule_states_by_id",
+        lambda item: {},
+    )
+
+    fs_ls.exec_command(
+        Namespace(command="ls", long=True, all=False, query=None, output_format="json"),
+        reflex,
+    )
+    rows = json.loads(capsys.readouterr().out)["result"]["data"]
+    assert rows == [
+        {
+            "name": "DupRule",
+            "id": RULE_ID,
+            "state": "Running",
+            "monitor_path": f"/MyWs.Workspace/MyAct.Reflex/{RULE_ID}",
+        },
+        {
+            "name": "DupRule",
+            "id": RULE_ID_2,
+            "state": "Unknown",
+            "monitor_path": f"/MyWs.Workspace/MyAct.Reflex/{RULE_ID_2}",
+        },
+    ]
+
+
+def test_desc_reflex_and_reflex_rule_supported_commands(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    fab_describe._print_supported_commands_by_element(".Reflex")
+    rf_out = capsys.readouterr().out
+    assert "Commands for '.Reflex'" in rf_out
+    assert "monitor subscribe" in rf_out
+    assert "monitor unsubscribe" in rf_out
+    assert "monitor list" in rf_out
+    assert Command.FS_LS.value in rf_out
+
+    _, _, reflex = _make_hierarchy()
+    rule = ReflexRule("HighCpuRule", RULE_ID, reflex)
+    all_cmds = fab_describe.cmd.get_all_supported_commands()
+    rule_cmds = set(fab_describe._get_available_commands(rule, all_cmds))
+    assert {
+        Command.FS_LS.value,
+        "cd",
+        "exists",
+        "monitor subscribe",
+        "monitor unsubscribe",
+    }.issubset(rule_cmds)

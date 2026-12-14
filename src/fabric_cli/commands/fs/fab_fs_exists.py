@@ -9,7 +9,6 @@ from fabric_cli.core import fab_constant
 from fabric_cli.core.fab_exceptions import FabricCLIError
 from fabric_cli.core.hiearchy.fab_folder import Folder
 from fabric_cli.core.hiearchy.fab_hiearchy import (
-    EventSchemaSetBusinessEvent,
     FabricElement,
     Item,
     OneLakeItem,
@@ -31,7 +30,6 @@ def exec_command(args: Namespace, context: FabricElement) -> None:
         or isinstance(context, VirtualItem)
         or isinstance(context, Folder)
         or isinstance(context, ReflexRule)
-        or isinstance(context, EventSchemaSetBusinessEvent)
     ):
         _check_if_element_exists(context, args)
     elif isinstance(context, ReflexCursor):

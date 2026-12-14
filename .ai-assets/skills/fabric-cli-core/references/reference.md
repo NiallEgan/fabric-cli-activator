@@ -36,7 +36,6 @@ All 35 supported item types:
 | `.KQLDashboard` | KQL dashboards |
 | `.KQLQueryset` | KQL querysets |
 | `.Eventhouse` | Eventhouses |
-| `.EventSchemaSet` | Event schema sets & Business Events |
 | `.Eventstream` | Event streams |
 | `.Datamart` | Datamarts |
 | `.Environment` | Spark environments |
@@ -888,22 +887,15 @@ fab monitor unsubscribe "Workspace.Workspace/MyAlerts.Reflex/<rule-name-or-id>" 
 
 `--poll` is the default delivery mode; `--push` is reserved for future webhook-based push unsubscribe and exits with code `2` (`[NotSupported]`).
 
-### Business Events & Local Monitor Cursors (Filesystem Paths)
+### Local Monitor Cursors (Filesystem Paths)
 
-Activator rules (`.Reflex/<rule>`) expose **local per-consumer cursors** stored under `~/.config/fab/monitor/<workspaceId>/<artifactId>/<ruleId>/<consumer>.json` (never written remotely into Fabric), and `.EventSchemaSet` items expose read-only Business Event discovery and Avro schema inspection:
+Activator rules (`.Reflex/<rule>`) expose **local per-consumer cursors** stored under `~/.config/fab/monitor/<workspaceId>/<artifactId>/<ruleId>/<consumer>.json` (never written remotely into Fabric):
 
 ```bash
 # List rules in an Activator item (-l adds id, state, and canonical monitor_path)
 fab ls "Workspace.Workspace/MyAlerts.Reflex"
 fab ls -l "Workspace.Workspace/MyAlerts.Reflex"
 fab cd "Workspace.Workspace/MyAlerts.Reflex/<rule-name-or-id>"
-
-# List, inspect, and check Business Events inside an .EventSchemaSet
-fab ls "Workspace.Workspace/Orders.EventSchemaSet"
-fab ls -l "Workspace.Workspace/Orders.EventSchemaSet"
-fab get "Workspace.Workspace/Orders.EventSchemaSet/OrderDelayed" [--json] [-q schema]
-fab exists "Workspace.Workspace/Orders.EventSchemaSet/OrderDelayed"
-fab cd "Workspace.Workspace/Orders.EventSchemaSet/OrderDelayed"
 
 # Reveal hidden local .cursors directory and list saved local consumers on a .Reflex rule
 fab ls -a "Workspace.Workspace/MyAlerts.Reflex/<rule-name-or-id>"

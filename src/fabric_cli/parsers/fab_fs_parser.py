@@ -35,8 +35,6 @@ def register_ls_parser(subparsers: _SubParsersAction) -> None:
             "(`ls -l` includes rule id, state, and canonical monitor_path), "
             "`ls -a .../<rule>` reveals the hidden local `.cursors` directory, and "
             "`ls .../<rule>/.cursors` lists saved local consumer cursors (local to this machine and consumer; never written remotely to Fabric).",
-            "For Event Schema Set (.EventSchemaSet) items, `ls <ws>.Workspace/<item>.EventSchemaSet` lists Business Events "
-            "(`category == 'BusinessEventType'`), and `ls -l` includes category and fully_qualified_id.",
         ],
     )
     ls_parser.add_argument(
@@ -276,8 +274,6 @@ def register_exists_parser(subparsers: _SubParsersAction) -> None:
         fab_examples=exists_examples,
         fab_learnmore=["_"],
         fab_notes=[
-            "For Event Schema Set (.EventSchemaSet) Business Events (`.../<item>.EventSchemaSet/<eventTypeName>`), "
-            "`exists` checks whether that Business Event exists in the schema set.",
             "For Activator (.Reflex) local cursors (`.../<rule>/.cursor` or `.../<rule>/.cursors/<consumer>`), "
             "`exists` checks whether a saved local cursor exists on this machine for that rule and consumer.",
         ],
@@ -435,8 +431,6 @@ def register_get_parser(subparsers: _SubParsersAction) -> None:
         fab_examples=get_examples,
         fab_learnmore=get_learnmore,
         fab_notes=[
-            "For Event Schema Set (.EventSchemaSet) Business Events (`.../<item>.EventSchemaSet/<eventTypeName>`), "
-            "`get` returns event metadata (name, category, fully_qualified_id, schema_set_id, workspace_id) and its Avro schema.",
             "For Activator (.Reflex) local cursors (`.../<rule>/.cursor` or `.../<rule>/.cursors/<consumer>`), "
             "`get` reads the local cursor record on this machine (never stored remotely in Fabric).",
         ],
