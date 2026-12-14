@@ -58,14 +58,6 @@ commands:
           - reflex_rule
         supported_items:
           - reflex
-      list:
-        supported_elements:
-          - workspace
-        supported_items:
-          - reflex
-          - kql_database
-          - eventstream
-          - report
 
   job:
     supported_items:

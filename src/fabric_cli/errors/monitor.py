@@ -20,22 +20,6 @@ class MonitorErrors:
         )
 
     @staticmethod
-    def invalid_reflex_item_path(path: str) -> str:
-        return (
-            f"Invalid Activator path '{path}'. "
-            "Expected '<workspace>.Workspace/[<folder>.Folder/]<activator>.Reflex'"
-        )
-
-    @staticmethod
-    def invalid_monitor_list_path(path: str) -> str:
-        return (
-            f"Invalid monitor list path '{path}'. "
-            "Expected '<workspace>.Workspace', "
-            "'<workspace>.Workspace/[<folder>.Folder/]<activator>.Reflex', "
-            "or a supported source item ('.KQLDatabase', '.Eventstream', '.Report')"
-        )
-
-    @staticmethod
     def unsupported_item_type(item_type: str) -> str:
         return (
             f"Monitor commands are only supported for Activator (.Reflex) items, "

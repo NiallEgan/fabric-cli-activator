@@ -24,10 +24,9 @@ from fabric_cli.core import (
 from fabric_cli.core.fab_auth import FabAuth
 from fabric_cli.core.fab_exceptions import FabricCLIError
 from fabric_cli.core.fab_types import ItemType, format_mapping
-from fabric_cli.core.hiearchy.fab_folder import Folder
 from fabric_cli.core.hiearchy.fab_hiearchy import FabricElement, Item, Workspace
 from fabric_cli.errors import ErrorMessages
-from fabric_cli.utils import fab_mem_store, fab_ui
+from fabric_cli.utils import fab_ui
 from fabric_cli.utils.fab_monitor_definition import (
     decode_instances,
     encode_instances,
@@ -447,89 +446,6 @@ def _read_back_created_monitor(
     return {**_monitor_details(matches[0]), "verified": True}
 
 
-def find_monitors_for_source(
-    args: Namespace,
-    source: FabricElement,
-    *,
-    include_all_in_workspace: bool = False,
-) -> list[dict[str, Any]]:
-    """Discover monitors in Activator (.Reflex) items matching `source`."""
-    source_id = source.id
-    if source_id is None:
-        raise _invalid_input("The source path does not identify a Fabric resource.")
-
-    activator_filter: Item | None = None
-    if getattr(args, "activator", None):
-        selected_activator = fab_handle_context.get_command_context(args.activator)
-        if not isinstance(selected_activator, Item) or not selected_activator.id:
-            raise _not_found(f"Activator '{args.activator}' was not found.")
-        if selected_activator.item_type != ItemType.REFLEX:
-            raise _invalid_input(
-                "--activator must point to an Activator (.Reflex) item."
-            )
-        activator_filter = selected_activator
-
-    search_workspaces = _list_search_workspaces(args, source)
-    matches: list[dict[str, Any]] = []
-    for workspace in search_workspaces:
-        raw_items = _response_value(
-            workspace_api.ls_workspace_items(args, workspace.id).text,
-            "workspace item listing",
-        )
-        reflex_items = [
-            raw_item
-            for raw_item in raw_items
-            if raw_item.get("type") == str(ItemType.REFLEX)
-            and (not activator_filter or raw_item.get("id") == activator_filter.id)
-        ]
-        folders_by_id = _load_workspace_folders_map(workspace, reflex_items)
-        for raw_item in reflex_items:
-            parent = _resolve_activator_parent(workspace, raw_item, folders_by_id)
-            item = Item(
-                raw_item.get("displayName") or raw_item.get("name") or "",
-                raw_item.get("id"),
-                parent,
-                str(ItemType.REFLEX),
-            )
-            try:
-                entities, parts = _load_entities(args, item)
-            except FabricCLIError as ex:
-                if activator_filter is not None or ex.status_code in (
-                    fab_constant.ERROR_UNAUTHORIZED,
-                    fab_constant.ERROR_AUTHENTICATION_FAILED,
-                ):
-                    raise
-                fab_ui.print_warning(f"Skipping Activator '{item.path}': {ex.message}")
-                continue
-            matches.extend(
-                _find_monitors_in_definition(
-                    item,
-                    entities,
-                    parts,
-                    source,
-                    include_all_in_workspace=include_all_in_workspace,
-                )
-            )
-    if activator_filter and not any(
-        match["activator"].id == activator_filter.id for match in matches
-    ):
-        if all(
-            workspace.id != activator_filter.workspace.id
-            for workspace in search_workspaces
-        ):
-            entities, parts = _load_entities(args, activator_filter)
-            matches.extend(
-                _find_monitors_in_definition(
-                    activator_filter,
-                    entities,
-                    parts,
-                    source,
-                    include_all_in_workspace=include_all_in_workspace,
-                )
-            )
-    return matches
-
-
 def _match_monitor_path(match: dict[str, Any]) -> str:
     """Format canonical `monitor_path` for a discovered/created monitor match."""
     rule = match["rule"]
@@ -558,55 +474,6 @@ def _match_monitor_path(match: dict[str, Any]) -> str:
     )
 
 
-def monitor_list_row(match: dict[str, Any]) -> dict[str, Any]:
-    """Build a flat snake_case list row including canonical `monitor_path`."""
-    rule_id = match["rule"]["uniqueIdentifier"]
-    activator: Item = match["activator"]
-    settings = _entity_definition(match["rule"]).get("settings", {})
-    state = (
-        "Running"
-        if isinstance(settings, dict) and settings.get("shouldRun")
-        else "Stopped"
-    )
-    return {
-        "name": match["rule_name"],
-        "rule_id": rule_id,
-        "monitor_path": _match_monitor_path(match),
-        "state": state,
-        "source_type": match["source"].get("type"),
-        "activator_path": activator.path,
-    }
-
-
-def _load_workspace_folders_map(
-    workspace: Workspace, raw_items: list[dict[str, Any]]
-) -> dict[str, Folder]:
-    if not any(
-        isinstance(raw_item.get("folderId"), str) and raw_item.get("folderId")
-        for raw_item in raw_items
-    ):
-        return {}
-    try:
-        return {
-            folder.id: folder
-            for folder in fab_mem_store.get_workspace_folders(workspace)
-            if folder.id
-        }
-    except Exception:
-        return {}
-
-
-def _resolve_activator_parent(
-    workspace: Workspace,
-    raw_item: dict[str, Any],
-    folders_by_id: dict[str, Folder],
-) -> Workspace | Folder:
-    folder_id = raw_item.get("folderId")
-    if isinstance(folder_id, str) and folder_id in folders_by_id:
-        return folders_by_id[folder_id]
-    return workspace
-
-
 def _resolve_source(path: str) -> FabricElement:
     source = fab_handle_context.get_command_context(path)
     if isinstance(source, Item) and source.id:
@@ -616,14 +483,6 @@ def _resolve_source(path: str) -> FabricElement:
     raise _invalid_input(
         f"'{path}' must resolve to an existing workspace or source item."
     )
-
-
-def _source_workspace(source: FabricElement) -> Workspace:
-    if isinstance(source, Workspace):
-        return source
-    if isinstance(source, Item):
-        return source.workspace
-    raise _invalid_input("The source path must resolve to a workspace or item.")
 
 
 def _resolve_or_create_destination(
@@ -688,29 +547,6 @@ def _create_activator_item(args: Namespace, item: Item) -> Item:
             fab_constant.ERROR_INVALID_DEFINITION_PAYLOAD,
         )
     return Item(item.short_name, item_id, item.parent, str(ItemType.REFLEX))
-
-
-def _list_search_workspaces(args: Namespace, source: FabricElement) -> list[Workspace]:
-    workspaces: dict[str, Workspace] = {}
-    source_workspace = _source_workspace(source)
-    workspaces[source_workspace.id] = source_workspace
-    for path in getattr(args, "search_workspace", []):
-        workspace = fab_handle_context.get_command_context(path)
-        if not isinstance(workspace, Workspace) or not workspace.id:
-            raise _invalid_input(
-                f"--search-workspace path '{path}' must resolve to a workspace."
-            )
-        workspaces[workspace.id] = workspace
-
-    if getattr(args, "activator", None):
-        selected_activator = fab_handle_context.get_command_context(args.activator)
-        if (
-            not isinstance(selected_activator, Item)
-            or selected_activator.item_type != ItemType.REFLEX
-        ):
-            raise _invalid_input("--activator must resolve to an Activator item.")
-        workspaces[selected_activator.workspace.id] = selected_activator.workspace
-    return list(workspaces.values())
 
 
 def _find_monitors_in_definition(

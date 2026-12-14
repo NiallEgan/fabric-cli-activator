@@ -843,21 +843,6 @@ fab monitor create "Workspace.Workspace/Revenue.Report" '<entities-json>' --powe
 - Validates entity references, `parentObject` links, `EmailMessage` recipients, and split-identity bindings locally before writing, then reads back the persisted definition to verify.
 - Use `--dry-run` to run all local checks and preview the resolved `monitor_path` and summary without creating or modifying any item.
 
-### monitor list - List Monitorable Rules
-
-Polymorphic discovery across a specific Activator (`.Reflex`) item, an entire workspace (`.Workspace`), or a source item (`.KQLDatabase`, `.Eventstream`, `.Report`). Each row includes `monitor_path` ready for `fab monitor subscribe`.
-
-```bash
-# Specific Activator (.Reflex) item
-fab monitor list "Workspace.Workspace/MyAlerts.Reflex" [--json]
-
-# All monitors in a workspace
-fab monitor list "Workspace.Workspace" [--activator "Workspace.Workspace/MyAlerts.Reflex"] [--search-workspace "Other.Workspace"] [--json]
-
-# Monitors bound to a source item (.KQLDatabase, .Eventstream, .Report)
-fab monitor list "Workspace.Workspace/Telemetry.KQLDatabase" [--search-workspace "Other.Workspace"] [--json]
-```
-
 ### monitor subscribe - Subscribe to Activator Rule Activation Events
 
 ```bash

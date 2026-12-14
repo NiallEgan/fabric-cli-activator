@@ -128,23 +128,6 @@ def test_monitor_subscribe_parser_invalid_flags_failure(
     assert exc.value.code == 2
 
 
-def test_monitor_list_parser_with_and_without_path_success(
-    parser: CustomArgumentParser,
-) -> None:
-    args_with_path = parser.parse_args(
-        ["monitor", "list", "MyWs.Workspace/MyAct.Reflex", "--json"]
-    )
-    assert args_with_path.command == "monitor"
-    assert args_with_path.monitor_command == "list"
-    assert args_with_path.path == ["MyWs.Workspace/MyAct.Reflex"]
-    assert args_with_path.output_format == "json"
-    assert Command.get_command_path(args_with_path) == "monitor list"
-
-    args_default = parser.parse_args(["monitor", "list"])
-    assert args_default.path == ["."]
-    assert Command.get_command_path(args_default) == "monitor list"
-
-
 def test_monitor_cursor_subcommand_group_is_removed(
     parser: CustomArgumentParser,
 ) -> None:
@@ -302,7 +285,7 @@ def test_monitor_group_help_and_unsubscribe_help_text_and_json_success(
     group_help = capsys.readouterr().out
     assert "unsubscribe" in group_help
     assert "subscribe" in group_help
-    assert "list" in group_help
+    assert "list:" not in group_help
     assert "cursor:" not in group_help
 
     with pytest.raises(SystemExit) as exc_text:
@@ -356,7 +339,7 @@ def test_trigger_command_group_and_deferred_monitor_verbs_not_registered(
         parser.parse_args(["trigger", "--help"])
     assert exc_trigger.value.code == 2
 
-    for verb in ("get", "update", "delete", "start", "stop"):
+    for verb in ("list", "get", "update", "delete", "start", "stop"):
         with pytest.raises(SystemExit) as exc_verb:
             parser.parse_args(["monitor", verb, "--help"])
         assert exc_verb.value.code == 2
@@ -493,7 +476,6 @@ def test_monitor_create_parser_all_source_options_and_no_stopped_flag(
             "--activator",
             r"Operations.Workspace\Alerts.Reflex",
         ],
-        ["monitor", "list", r"Operations.Workspace\Alerts.Reflex"],
     ],
 )
 def test_monitor_fabric_path_rejects_ambiguous_backslashes(
@@ -516,7 +498,7 @@ def test_monitor_fabric_path_preserves_escaped_slash(
     assert args.path == r"Operations.Workspace/Q1\/Q2.KQLDatabase"
 
 
-def test_monitor_create_and_list_help_text_and_json_success(
+def test_monitor_create_help_text_and_json_success(
     parser: CustomArgumentParser, capsys: pytest.CaptureFixture[str]
 ) -> None:
     with pytest.raises(SystemExit) as exc_group:
@@ -526,7 +508,7 @@ def test_monitor_create_and_list_help_text_and_json_success(
     assert "create" in group_help
     assert "subscribe" in group_help
     assert "unsubscribe" in group_help
-    assert "list" in group_help
+    assert "list:" not in group_help
     assert "cursor:" not in group_help
 
     with pytest.raises(SystemExit) as exc_create_text:
@@ -625,32 +607,6 @@ def test_monitor_create_and_list_help_text_and_json_success(
     assert shorthand_pbi.metric_definition_json is None
     assert shorthand_pbi.dataset_id is None
     assert shorthand_pbi.page_id is None
-
-    list_args = parser.parse_args(
-        [
-            "monitor",
-            "list",
-            "Operations.Workspace/Telemetry.KQLDatabase",
-            "--activator",
-            "Operations.Workspace/Alerts.Reflex",
-            "--search-workspace",
-            "Other.Workspace",
-            "--json",
-        ]
-    )
-    assert list_args.path == ["Operations.Workspace/Telemetry.KQLDatabase"]
-    assert list_args.activator == "Operations.Workspace/Alerts.Reflex"
-    assert list_args.search_workspace == ["Other.Workspace"]
-
-    with pytest.raises(SystemExit) as exc_list_json:
-        parser.parse_args(["monitor", "list", "--help", "--json"])
-    assert exc_list_json.value.code == 0
-    list_payload = json.loads(capsys.readouterr().out)
-    assert list_payload["command"] == "monitor list"
-    list_data = list_payload["result"]["data"][0]
-    list_flags = {f["name"] for f in list_data["flags"]}
-    assert {"--activator", "--search-workspace", "--json"}.issubset(list_flags)
-    assert "monitor_path" in " ".join(list_data["notes"])
 
 
 def test_monitor_create_parser_for_duration_flag_success(

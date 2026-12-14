@@ -7,7 +7,6 @@ import sys
 from argparse import Namespace
 
 from fabric_cli.commands.monitor import fab_monitor_create as monitor_create
-from fabric_cli.commands.monitor import fab_monitor_list as monitor_list
 from fabric_cli.commands.monitor import fab_monitor_subscribe as monitor_subscribe
 from fabric_cli.commands.monitor import fab_monitor_unsubscribe as monitor_unsubscribe
 from fabric_cli.core import fab_constant
@@ -65,9 +64,3 @@ def unsubscribe_command(args: Namespace) -> int:
 @set_command_context()
 def create_command(args: Namespace) -> None:
     monitor_create.create_monitor(args)
-
-
-@handle_exceptions()
-@set_command_context()
-def list_command(args: Namespace) -> None:
-    monitor_list.list_rules(args)

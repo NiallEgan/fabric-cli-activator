@@ -723,7 +723,7 @@ def test_desc_reflex_and_reflex_rule_supported_commands(
     assert "Commands for '.Reflex'" in rf_out
     assert "monitor subscribe" in rf_out
     assert "monitor unsubscribe" in rf_out
-    assert "monitor list" in rf_out
+    assert "monitor list" not in rf_out
     assert Command.FS_LS.value in rf_out
 
     _, _, reflex = _make_hierarchy()

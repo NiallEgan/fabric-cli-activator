@@ -11,7 +11,6 @@ from fabric_cli.client.fab_api_event import EventTransportClient, PollResult, Ru
 from fabric_cli.commands.monitor.fab_monitor_path import (
     format_monitor_path,
     resolve_monitor_target,
-    resolve_reflex_item,
     split_monitor_path,
 )
 from fabric_cli.core import fab_constant
@@ -103,41 +102,6 @@ def test_split_monitor_path_invalid_failure(bad_path: str) -> None:
     with pytest.raises(FabricCLIError) as exc:
         split_monitor_path(bad_path)
     assert exc.value.status_code == fab_constant.ERROR_INVALID_PATH
-
-
-def test_resolve_reflex_item_success() -> None:
-    reflex = _make_reflex_item(nested=True)
-    with patch(
-        "fabric_cli.core.fab_handle_context.get_command_context",
-        return_value=reflex,
-    ) as mock_ctx:
-        resolved = resolve_reflex_item(["/MyWs.Workspace/Sub.Folder/MyAct.Reflex"])
-
-    mock_ctx.assert_called_once_with("/MyWs.Workspace/Sub.Folder/MyAct.Reflex")
-    assert resolved.workspace_id == WS_ID
-    assert resolved.artifact_id == ACT_ID
-
-
-def test_resolve_reflex_item_rejects_non_reflex_and_workspace() -> None:
-    tenant = Tenant("tenant", "00000000-0000-0000-0000-000000000000")
-    ws = Workspace("MyWs", WS_ID, tenant, "Workspace")
-    notebook = Item("MyNb", ACT_ID, ws, "Notebook")
-
-    with patch(
-        "fabric_cli.core.fab_handle_context.get_command_context",
-        return_value=notebook,
-    ):
-        with pytest.raises(FabricCLIError) as exc_nb:
-            resolve_reflex_item("/MyWs.Workspace/MyNb.Notebook")
-    assert exc_nb.value.status_code == fab_constant.ERROR_UNSUPPORTED_ITEM_TYPE
-
-    with patch(
-        "fabric_cli.core.fab_handle_context.get_command_context",
-        return_value=ws,
-    ):
-        with pytest.raises(FabricCLIError) as exc_ws:
-            resolve_reflex_item("/MyWs.Workspace")
-    assert exc_ws.value.status_code == fab_constant.ERROR_INVALID_PATH
 
 
 def test_resolve_monitor_target_guid_no_list_rules_call_success() -> None:

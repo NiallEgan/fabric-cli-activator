@@ -19,7 +19,6 @@ commands = {
         "create": "Create a Fabric Activator monitor rule for a supported source (starts running immediately).",
         "subscribe": "Subscribe to Fabric Activator rule activation events as NDJSON.",
         "unsubscribe": "Stop a local poller and remove the persisted cursor for an Activator rule.",
-        "list": "List monitor rules for an Activator (.Reflex), workspace, or source item.",
     },
 }
 
@@ -135,12 +134,6 @@ _CREATE_NOTES = [
     "Use --activator <path>.Reflex to reuse an existing Activator or create one at that path; omit --activator to create a new Activator named after the Rule in the source workspace.",
     "Use --dry-run to validate entities and preview the resolved monitor without creating or modifying any Fabric item.",
     'Output includes the canonical monitor_path (/<workspace>.Workspace/[<folder>.Folder/]<activator>.Reflex/<rule-name-or-id>, using the rule name when path-safe and unique in the Activator or falling back to the rule ID) ready to pass directly into `fab monitor subscribe "<monitor_path>"`.',
-]
-
-_LIST_NOTES = [
-    "Polymorphic discovery: pass a specific .Reflex item path to list its rules via Activator, a <workspace>.Workspace path to discover monitors across Activators in that workspace, or a source item path (.KQLDatabase, .Eventstream, .Report) to find monitors bound to that source.",
-    'Output includes each rule\'s canonical monitor_path ready to pass directly into `fab monitor subscribe "<monitor_path>"`.',
-    "For workspace or source item paths, use --activator to filter to one .Reflex item or repeat --search-workspace to include additional workspaces.",
 ]
 
 
@@ -514,45 +507,6 @@ def register_parser(subparsers: _SubParsersAction) -> None:
     unsubscribe_parser.set_defaults(
         func=lazy_command(_monitor_module_path, "unsubscribe_command")
     )
-
-    # Subcommand: `monitor list`
-    list_examples = [
-        "# list rules in a specific Activator (.Reflex) item",
-        "$ monitor list MyWs.Workspace/MyAct.Reflex\n",
-        "# discover all monitors in a workspace without knowing the .Reflex item name",
-        "$ monitor list MyWs.Workspace\n",
-        "# discover monitors attached to a KQL Database, Eventstream, or Report",
-        "$ monitor list MyWs.Workspace/Sub.Folder/Telemetry.KQLDatabase --json",
-    ]
-    list_parser = monitor_subparsers.add_parser(
-        "list",
-        help="List monitor rules for an Activator (.Reflex), workspace, or source item",
-        description="List monitorable Activator rules for a .Reflex item, a workspace, or a supported source item (.KQLDatabase, .Eventstream, .Report).",
-        fab_examples=list_examples,
-        fab_learnmore=["_"],
-        fab_notes=_LIST_NOTES,
-    )
-    list_parser.add_argument(
-        "path",
-        nargs="*",
-        default=["."],
-        type=fabric_path,
-        help="Path to an Activator (.Reflex) item, workspace (.Workspace), or source item (.KQLDatabase, .Eventstream, .Report). Defaults to current context.",
-    )
-    list_parser.add_argument(
-        "--activator",
-        type=fabric_path,
-        help="Filter workspace or source discovery to a specific Activator (.Reflex) item path.",
-    )
-    list_parser.add_argument(
-        "--search-workspace",
-        action="append",
-        type=fabric_path,
-        default=[],
-        help="Additional workspace to search; repeat to search multiple workspaces (for workspace or source paths).",
-    )
-    list_parser.usage = f"{utils_error_parser.get_usage_prog(list_parser)}"
-    list_parser.set_defaults(func=lazy_command(_monitor_module_path, "list_command"))
 
 
 def show_help(args: Namespace) -> None:

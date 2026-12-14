@@ -28,15 +28,6 @@ _UNESCAPED_SLASH_RE = re.compile(r"(?<!\\)/")
 
 
 @dataclass(frozen=True)
-class ResolvedReflexItem:
-    """Fully resolved Activator (.Reflex) item target."""
-
-    workspace_id: str
-    artifact_id: str
-    item_path: str
-
-
-@dataclass(frozen=True)
 class ResolvedMonitorTarget:
     """Fully resolved Activator rule target."""
 
@@ -169,42 +160,6 @@ def _is_item_type_segment(segment: str) -> Optional[ItemType]:
         return ItemType.from_string(suffix)
     except FabricCLIError:
         return None
-
-
-def resolve_reflex_item(raw_path: str | list[str]) -> ResolvedReflexItem:
-    """Resolve `<workspace>.Workspace/[<folder>.Folder/]<activator>.Reflex` for `monitor list`."""
-    normalized = utils.process_nargs(raw_path).strip() or "."
-    context = handle_context.get_command_context(normalized)
-
-    if not isinstance(context, Item):
-        raise FabricCLIError(
-            ErrorMessages.Monitor.invalid_reflex_item_path(normalized),
-            fab_constant.ERROR_INVALID_PATH,
-        )
-
-    if context.item_type != ItemType.REFLEX:
-        raise FabricCLIError(
-            ErrorMessages.Monitor.unsupported_item_type(context.item_type.value),
-            fab_constant.ERROR_UNSUPPORTED_ITEM_TYPE,
-        )
-
-    context.check_command_support(Command.MONITOR_LIST)
-
-    workspace_id = context.workspace.id
-    artifact_id = context.id
-    if not workspace_id or not artifact_id:
-        raise FabricCLIError(
-            ErrorMessages.Common.resource_not_found(
-                {"type": "Reflex", "name": context.name}
-            ),
-            fab_constant.ERROR_NOT_FOUND,
-        )
-
-    return ResolvedReflexItem(
-        workspace_id=workspace_id,
-        artifact_id=artifact_id,
-        item_path=context.path,
-    )
 
 
 def resolve_monitor_target(

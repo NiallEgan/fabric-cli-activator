@@ -130,7 +130,7 @@ Scripts are located in the `scripts/` folder of this skill.
 | `.SparkJobDefinition` | Spark job definition |
 | `.Eventstream` | Real-time event stream |
 | `.KQLDatabase` | KQL database |
-| `.Reflex` | Business/data event & alert rules (discover and monitor with `fab monitor list` / `fab monitor subscribe`) |
+| `.Reflex` | Business/data event & alert rules (list rules with `fab ls -l` and monitor with `fab monitor subscribe`) |
 | `.MLModel` | ML model |
 | `.MLExperiment` | ML experiment |
 | `.Capacity` | Fabric capacity (hidden) |
@@ -160,10 +160,9 @@ When a user asks to create, discover, watch, or react to a business/data event o
 - **Proactively offer guardrails on risky launches or changes:** When a user asks to launch, deploy, or change something and expresses worry about impact (e.g. engagement dropping, errors spiking, KPIs regressing) — and a Fabric telemetry source (`.Eventstream`, `.KQLDatabase`, `.Report`, or workspace events) is available — offer to pair the action with an Activator monitor (`fab monitor create`) and background subscription (`fab monitor subscribe`) that can alert or take an automated mitigating action if a concrete condition triggers.
 - **Confirm the guardrail before acting:** Propose a concise, concrete condition (threshold `--when "<field> <op> <val>"`, sustained `--for <duration>`, or percentage trend `--when "<field> decreases by 20%"`) and the follow-up action, then execute once confirmed.
 - **Scope shared streams per entity:** When a telemetry stream carries multiple entities (e.g. campaigns, jobs, devices), use `--split-by <entity_field>` so Activator tracks each entity independently and includes the triggering entity ID and metric value in the alert payload.
-- Discover existing monitors from any scope — a workspace, a source item (`.KQLDatabase`, `.Eventstream`, `.Report`), or a specific `.Reflex` item — to get each rule's canonical `monitor_path` (or list rules directly with `fab ls -l "<ws>.Workspace/<item>.Reflex"`, which shows `name`, `id`, `state`, and `monitor_path`):
-  - `fab monitor list "<ws>.Workspace"`
-  - `fab monitor list "<ws>.Workspace/<source>.KQLDatabase"` (or `.Eventstream` / `.Report`)
-  - `fab monitor list "<ws>.Workspace/<item>.Reflex"`
+- Discover existing Activator items and monitorable rules using standard filesystem commands (`fab ls -l` on a `.Reflex` item shows `name`, `id`, `state`, and each rule's canonical `monitor_path`):
+  - `fab ls "<ws>.Workspace"` (find `.Reflex` items in the workspace)
+  - `fab ls -l "<ws>.Workspace/<item>.Reflex"` (list rules with `id`, `state`, and canonical `monitor_path`)
 - Create a new monitor (always created in started/running mode) on a workspace (Real-Time Hub events), `.KQLDatabase`, `.Eventstream`, or `.Report`, optionally testing first with `--dry-run`:
   - Shorthand (recommended): `fab monitor create "<source-path>" --name "<rule>" --when "<op> <value>" [--for <duration>] [--split-by <field>]` (or `--when "<field> <op> <value>" [--for 20m] [--split-by <field>]`, trend `--when "[<field>] decreases|increases|changes by <N>[%]" [--split-by <field>]`, or `--on-each-event [--split-by <field>]`; `--for` requires a threshold `--when` condition to stay true for a sustained period such as `30s`, `20m`, `1h30m`, `2d`, or `PT20M`; `--split-by` tracks each entity independently and automatically attaches the split key and monitored metric to alert payloads; repeat `--include-field <field>` for extra payload fields; `--notify` defaults to the signed-in user's email; `.Report` auto-derives dataset/page/query from PBIR with just `--visual-id`, `--measure-name`, `--interval`).
   - Advanced (custom split/action entity graph): `fab monitor create "<source-path>" '<entities-json>' [--activator "<ws>.Workspace/<item>.Reflex"] [--dry-run] ...`
