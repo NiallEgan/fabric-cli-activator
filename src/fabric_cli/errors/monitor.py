@@ -23,8 +23,7 @@ class MonitorErrors:
     def invalid_monitor_path(path: str) -> str:
         return (
             f"Invalid monitor path '{path}'. "
-            "Expected '<workspace>.Workspace/[<folder>.Folder/]<activator>.Reflex/<ruleId-or-name>' "
-            "or '<workspace>.Workspace/[<folder>.Folder/]<item>.EventSchemaSet/<eventTypeName>'"
+            "Expected '<workspace>.Workspace/[<folder>.Folder/]<activator>.Reflex/<ruleId-or-name>'"
         )
 
     @staticmethod
@@ -46,15 +45,8 @@ class MonitorErrors:
     @staticmethod
     def unsupported_item_type(item_type: str) -> str:
         return (
-            f"Monitor commands are only supported for Activator (.Reflex) or "
-            f"Event Schema Set (.EventSchemaSet) items, got '.{item_type}'"
-        )
-
-    @staticmethod
-    def activator_only_for_business_events() -> str:
-        return (
-            "'--activator' on 'monitor subscribe' is only supported when subscribing "
-            "to an Event Schema Set (.EventSchemaSet) Business Event"
+            f"Monitor commands are only supported for Activator (.Reflex) items, "
+            f"got '.{item_type}'"
         )
 
     @staticmethod

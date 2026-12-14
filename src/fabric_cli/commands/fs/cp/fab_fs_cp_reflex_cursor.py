@@ -6,7 +6,7 @@
 import json
 import os
 from argparse import Namespace
-from typing import Any, Optional, Union
+from typing import Any, Optional
 
 from fabric_cli.commands.monitor.fab_monitor_cursor_store import (
     CursorStore,
@@ -14,16 +14,10 @@ from fabric_cli.commands.monitor.fab_monitor_cursor_store import (
 )
 from fabric_cli.core import fab_constant
 from fabric_cli.core.fab_exceptions import FabricCLIError
-from fabric_cli.core.hiearchy.fab_hiearchy import (
-    BusinessEventCursor,
-    LocalPath,
-    ReflexCursor,
-)
+from fabric_cli.core.hiearchy.fab_hiearchy import LocalPath, ReflexCursor
 from fabric_cli.errors import ErrorMessages
 from fabric_cli.utils import fab_ui as utils_ui
 from fabric_cli.utils.fab_secure_io import write_restricted_file
-
-LocalMonitorCursor = Union[ReflexCursor, BusinessEventCursor]
 
 
 def _parse_cursor_payload(raw: Any, source_path: str) -> tuple[str, Optional[str]]:
@@ -58,7 +52,7 @@ def _parse_cursor_payload(raw: Any, source_path: str) -> tuple[str, Optional[str
 
 
 def copy_cursor_to_local(
-    from_context: LocalMonitorCursor,
+    from_context: ReflexCursor,
     to_context: LocalPath,
     args: Namespace,
     *,
@@ -101,7 +95,7 @@ def copy_cursor_to_local(
 
 def copy_local_to_cursor(
     from_context: LocalPath,
-    to_context: LocalMonitorCursor,
+    to_context: ReflexCursor,
     args: Namespace,
     *,
     cursor_store: Optional[CursorStore] = None,
@@ -153,8 +147,8 @@ def copy_local_to_cursor(
 
 
 def copy_cursor_to_cursor(
-    from_context: LocalMonitorCursor,
-    to_context: LocalMonitorCursor,
+    from_context: ReflexCursor,
+    to_context: ReflexCursor,
     args: Namespace,
     *,
     cursor_store: Optional[CursorStore] = None,

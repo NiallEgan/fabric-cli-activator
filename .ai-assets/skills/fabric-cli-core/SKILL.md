@@ -129,7 +129,7 @@ Scripts are located in the `scripts/` folder of this skill.
 | `.DataPipeline` | Data pipeline |
 | `.SparkJobDefinition` | Spark job definition |
 | `.Eventstream` | Real-time event stream |
-| `.EventSchemaSet` | Event schema sets & Business Events (explore with `fab ls`/`fab get`, subscribe in one step with `fab monitor subscribe`) |
+| `.EventSchemaSet` | Event schema sets & Business Events (explore with `fab ls`/`fab get`/`fab exists`) |
 | `.KQLDatabase` | KQL database |
 | `.Reflex` | Business/data event & alert rules (discover and monitor with `fab monitor list` / `fab monitor subscribe`) |
 | `.MLModel` | ML model |
@@ -174,11 +174,10 @@ When a user asks to create, discover, watch, or react to a business/data event o
   - Advanced (custom split/action entity graph): `fab monitor create "<source-path>" '<entities-json>' [--activator "<ws>.Workspace/<item>.Reflex"] [--dry-run] ...`
   - Pass the returned canonical `monitor_path` directly into `fab monitor subscribe`.
 - Subscribe in a background async shell using the bare default command (omit `--poll`, `-f`/`--follow`, `--start-from`, and `--no-cursor` — defaults already poll, wait for the next batch from now, persist the local cursor, and exit 0; pass `-f`/`--follow` only for interactive terminal tailing or streaming Monitor hosts):
-  - Activator rule: `fab monitor subscribe "<ws>.Workspace/<item>.Reflex/<rule>"`
-  - Business Event (one-step — auto-creates/reuses a started pass-through rule in `_FabEventSubscriptions.Reflex`, or pass `--activator <path>.Reflex`): `fab monitor subscribe "<ws>.Workspace/<item>.EventSchemaSet/<eventTypeName>"`
-- For continuous monitoring, after each batch arrives and is handled, **immediately re-run the same bare `fab monitor subscribe "<target-path>"`** in a background async shell so subsequent alerts are never missed.
-- Stop and tear down a subscription when the user asks to unsubscribe: `fab monitor unsubscribe "<ws>.Workspace/<item>.Reflex/<rule>"` or `fab monitor unsubscribe "<ws>.Workspace/<item>.EventSchemaSet/<eventTypeName>"` (cleanly stops any running local poller for that target/consumer and deletes its saved local cursor; pausing via Ctrl+C or stopping a shell keeps the cursor for gap-free resume).
-- Manage local per-consumer cursors (stored locally on this machine under `~/.config/fab/monitor/<workspaceId>/<artifactId>/<ruleId-or-eventTypeName>/<consumer>.json`; never written remotely to Fabric) using standard filesystem commands on `<target>/.cursor` (default consumer) or `<target>/.cursors/<consumer>` (works identically for both `.Reflex/<rule>` and `.EventSchemaSet/<eventTypeName>`):
+  - `fab monitor subscribe "<ws>.Workspace/<item>.Reflex/<rule>"`
+- For continuous monitoring, after each batch arrives and is handled, **immediately re-run the same bare `fab monitor subscribe "<ws>.Workspace/<item>.Reflex/<rule>"`** in a background async shell so subsequent alerts are never missed.
+- Stop and tear down a subscription when the user asks to unsubscribe: `fab monitor unsubscribe "<ws>.Workspace/<item>.Reflex/<rule>"` (cleanly stops any running local poller for that rule/consumer and deletes its saved local cursor; pausing via Ctrl+C or stopping a shell keeps the cursor for gap-free resume).
+- Manage local per-consumer cursors (stored locally on this machine under `~/.config/fab/monitor/<workspaceId>/<artifactId>/<ruleId>/<consumer>.json`; never written remotely to Fabric) using standard filesystem commands on `<ws>.Workspace/<item>.Reflex/<rule>/.cursor` (default consumer) or `<ws>.Workspace/<item>.Reflex/<rule>/.cursors/<consumer>`:
   - Discover: `fab ls -a "<ws>.Workspace/<item>.Reflex/<rule>"` / `fab ls "<ws>.Workspace/<item>.Reflex/<rule>/.cursors"`
   - Inspect / check: `fab get "<ws>.Workspace/<item>.Reflex/<rule>/.cursor"` / `fab exists "<ws>.Workspace/<item>.Reflex/<rule>/.cursor"`
   - Update / rewind: `fab set "<ws>.Workspace/<item>.Reflex/<rule>/.cursor" -q cursor -i <value|previous>`

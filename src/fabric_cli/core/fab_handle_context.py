@@ -25,8 +25,6 @@ from fabric_cli.core.fab_types import (
 )
 from fabric_cli.core.hiearchy.fab_folder import Folder
 from fabric_cli.core.hiearchy.fab_hiearchy import (
-    BusinessEventCursor,
-    BusinessEventCursorsContainer,
     EventSchemaSetBusinessEvent,
     FabricElement,
     Item,
@@ -215,14 +213,6 @@ def process_context_path(
         )
     elif isinstance(cur_ctxt, ReflexCursorsContainer):
         return _handle_path_in_reflex_cursors(
-            path_part, path_parts, cur_ctxt, context, raise_error, supports_local_path
-        )
-    elif isinstance(cur_ctxt, EventSchemaSetBusinessEvent):
-        return _handle_path_in_business_event(
-            path_part, path_parts, cur_ctxt, context, raise_error, supports_local_path
-        )
-    elif isinstance(cur_ctxt, BusinessEventCursorsContainer):
-        return _handle_path_in_business_event_cursors(
             path_part, path_parts, cur_ctxt, context, raise_error, supports_local_path
         )
     else:
@@ -853,62 +843,6 @@ def _handle_path_in_event_schema_set(
             raise
 
     context.append(business_event)
-    return process_path_part(path_parts, context, raise_error, supports_local_path)
-
-
-def _handle_path_in_business_event(
-    path_part: str,
-    path_parts: deque[str],
-    business_event: EventSchemaSetBusinessEvent,
-    context: deque[FabricElement],
-    raise_error: bool,
-    supports_local_path: bool = False,
-) -> FabricElement:
-    if business_event.id is None:
-        raise FabricCLIError(
-            ErrorMessages.Monitor.business_event_not_found(
-                business_event.short_name, business_event.item.path
-            ),
-            fab_constant.ERROR_NOT_FOUND,
-        )
-
-    lowered = path_part.lower()
-    if lowered == BusinessEventCursorsContainer.CONTAINER_NAME:
-        container = BusinessEventCursorsContainer(business_event)
-        context.append(container)
-        return process_path_part(path_parts, context, raise_error, supports_local_path)
-    if lowered == BusinessEventCursor.SHORTHAND_NAME:
-        cursor = BusinessEventCursor(
-            BusinessEventCursor.DEFAULT_CONSUMER,
-            business_event,
-            is_shorthand=True,
-        )
-        context.append(cursor)
-        return process_path_part(path_parts, context, raise_error, supports_local_path)
-
-    raise FabricCLIError(
-        ErrorMessages.Common.invalid_path(f"{business_event.path}/{path_part}"),
-        fab_constant.ERROR_INVALID_PATH,
-    )
-
-
-def _handle_path_in_business_event_cursors(
-    path_part: str,
-    path_parts: deque[str],
-    container: BusinessEventCursorsContainer,
-    context: deque[FabricElement],
-    raise_error: bool,
-    supports_local_path: bool = False,
-) -> FabricElement:
-    from fabric_cli.commands.monitor.fab_monitor_cursor_store import (
-        validate_consumer_name,
-    )
-
-    consumer = validate_consumer_name(
-        path_part, error_code=fab_constant.ERROR_INVALID_PATH
-    )
-    cursor = BusinessEventCursor(consumer, container, is_shorthand=False)
-    context.append(cursor)
     return process_path_part(path_parts, context, raise_error, supports_local_path)
 
 

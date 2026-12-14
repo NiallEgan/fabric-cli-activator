@@ -94,7 +94,6 @@ def _resolve_target_for_unsubscribe(
             args.path,
             _get_client,
             command=Command.MONITOR_UNSUBSCRIBE,
-            provision_business_event=False,
         )
     except EventAuthError as exc:
         raise FabricCLIError(exc.message, fab_constant.ERROR_UNAUTHORIZED) from exc

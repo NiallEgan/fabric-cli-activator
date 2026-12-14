@@ -4,7 +4,7 @@
 """Filesystem `set` handler for local `.Reflex` rule consumer cursors."""
 
 from argparse import Namespace
-from typing import Optional, Union
+from typing import Optional
 
 from fabric_cli.commands.monitor.fab_monitor_cursor_store import (
     CursorRecord,
@@ -13,15 +13,13 @@ from fabric_cli.commands.monitor.fab_monitor_cursor_store import (
 )
 from fabric_cli.core import fab_constant
 from fabric_cli.core.fab_exceptions import FabricCLIError
-from fabric_cli.core.hiearchy.fab_hiearchy import BusinessEventCursor, ReflexCursor
+from fabric_cli.core.hiearchy.fab_hiearchy import ReflexCursor
 from fabric_cli.errors import ErrorMessages
 from fabric_cli.utils import fab_ui as utils_ui
 
-LocalMonitorCursor = Union[ReflexCursor, BusinessEventCursor]
-
 
 def exec(
-    cursor: LocalMonitorCursor,
+    cursor: ReflexCursor,
     args: Namespace,
     *,
     cursor_store: Optional[CursorStore] = None,

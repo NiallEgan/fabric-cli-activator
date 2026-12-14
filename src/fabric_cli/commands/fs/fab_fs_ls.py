@@ -28,7 +28,6 @@ from fabric_cli.core.fab_types import (
 )
 from fabric_cli.core.hiearchy.fab_folder import Folder
 from fabric_cli.core.hiearchy.fab_hiearchy import (
-    BusinessEventCursorsContainer,
     EventSchemaSetBusinessEvent,
     FabricElement,
     Item,
@@ -65,8 +64,6 @@ def exec_command(args, context: FabricElement):
         ls_reflex.list_cursors(context, args)
     elif isinstance(context, EventSchemaSetBusinessEvent):
         ls_business_event.list_business_event_children(context, args)
-    elif isinstance(context, BusinessEventCursorsContainer):
-        ls_business_event.list_cursors(context, args)
     elif isinstance(context, OneLakeItem):
         ls_onelake.list_onelake(context, args)
     elif isinstance(context, VirtualItemContainer):

@@ -333,22 +333,20 @@ def test_monitor_group_help_and_unsubscribe_help_text_and_json_success(
     )
 
 
-def test_monitor_subscribe_parser_activator_flag_for_business_events_success(
+def test_monitor_subscribe_parser_rejects_activator_flag(
     parser: CustomArgumentParser,
 ) -> None:
-    args = parser.parse_args(
-        [
-            "monitor",
-            "subscribe",
-            "MyWs.Workspace/Orders.EventSchemaSet/OrderDelayed",
-            "--activator",
-            "MyWs.Workspace/CustomAct.Reflex",
-        ]
-    )
-    assert args.command == "monitor"
-    assert args.monitor_command == "subscribe"
-    assert args.path == ["MyWs.Workspace/Orders.EventSchemaSet/OrderDelayed"]
-    assert args.activator == "MyWs.Workspace/CustomAct.Reflex"
+    with pytest.raises(SystemExit) as exc:
+        parser.parse_args(
+            [
+                "monitor",
+                "subscribe",
+                "MyWs.Workspace/MyAct.Reflex/rule1",
+                "--activator",
+                "MyWs.Workspace/CustomAct.Reflex",
+            ]
+        )
+    assert exc.value.code == 2
 
 
 def test_trigger_command_group_and_deferred_monitor_verbs_not_registered(

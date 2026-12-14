@@ -51,17 +51,13 @@ commands:
       subscribe:
         supported_elements:
           - reflex_rule
-          - business_event
         supported_items:
           - reflex
-          - event_schema_set
       unsubscribe:
         supported_elements:
           - reflex_rule
-          - business_event
         supported_items:
           - reflex
-          - event_schema_set
       list:
         supported_elements:
           - workspace
@@ -132,7 +128,6 @@ commands:
           - reflex_rule
           - reflex_cursors_container
           - business_event
-          - business_event_cursors_container
         supported_items:
           - lakehouse
           - spark_job_definition
@@ -161,7 +156,6 @@ commands:
           - onelake # TODO only shortcuts
           - folder
           - reflex_cursor
-          - business_event_cursor
         supported_items:
           - spark_pool
           - capacity
@@ -233,7 +227,6 @@ commands:
           - onelake
           - local_path
           - reflex_cursor
-          - business_event_cursor
         supported_items: # same as export
           - deployment_plan
           - report
@@ -288,7 +281,6 @@ commands:
           - reflex_rule
           - reflex_cursors_container
           - business_event
-          - business_event_cursors_container
         supported_items:
           - event_schema_set
       exists:
@@ -300,7 +292,6 @@ commands:
           - reflex_rule
           - reflex_cursor
           - business_event
-          - business_event_cursor
         supported_items:
           - event_schema_set
           - spark_pool
@@ -401,7 +392,6 @@ commands:
           - folder
           - reflex_cursor
           - business_event
-          - business_event_cursor
         supported_items:
           - event_schema_set
           - sparkpool
@@ -434,7 +424,6 @@ commands:
           - onelake # TODO only shortcuts
           - folder
           - reflex_cursor
-          - business_event_cursor
         supported_items:
           - sparkpool
           - capacity

@@ -24,7 +24,6 @@ from fabric_cli.core.fab_types import (
 )
 from fabric_cli.core.hiearchy.fab_folder import Folder
 from fabric_cli.core.hiearchy.fab_hiearchy import (
-    BusinessEventCursor,
     FabricElement,
     Item,
     OneLakeItem,
@@ -61,7 +60,7 @@ def exec_command(args: Namespace, context: FabricElement) -> None:
                 "This operation is not supported for the current OneLake item type. Only shortcuts can be modified in OneLake",
                 fab_constant.ERROR_NOT_SUPPORTED,
             )
-    elif isinstance(context, (ReflexCursor, BusinessEventCursor)):
+    elif isinstance(context, ReflexCursor):
         set_reflex_cursor.exec(context, args)
     elif isinstance(context, Folder):
         set_folder.exec(context, args)

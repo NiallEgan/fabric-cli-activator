@@ -1,43 +1,26 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT License.
 
-"""Unit tests for `.EventSchemaSet` Business Events filesystem, monitor subscribe/unsubscribe, enriched `.Reflex` ls -l, and `fab desc`."""
+"""Unit tests for read-only `.EventSchemaSet` Business Events filesystem, enriched `.Reflex` ls -l, and `fab desc`."""
 
 import base64
-import io
 import json
 from argparse import Namespace
-from pathlib import Path
 from typing import Any, Optional
-from unittest.mock import patch
 
 import pytest
-from requests.structures import CaseInsensitiveDict
 
 from fabric_cli.client.fab_api_event import (
     EventTransportClient,
     PollResult,
     RuleInfo,
 )
-from fabric_cli.client.fab_api_types import ApiResponse
 from fabric_cli.commands.desc import fab_describe
 from fabric_cli.commands.fs import fab_fs_cd as fs_cd
-from fabric_cli.commands.fs import fab_fs_cp as fs_cp
 from fabric_cli.commands.fs import fab_fs_exists as fs_exists
 from fabric_cli.commands.fs import fab_fs_get as fs_get
 from fabric_cli.commands.fs import fab_fs_ls as fs_ls
-from fabric_cli.commands.fs import fab_fs_rm as fs_rm
-from fabric_cli.commands.fs import fab_fs_set as fs_set
-from fabric_cli.commands.monitor import (
-    fab_event_schema_set as event_schema_set,
-    fab_monitor_create as monitor_create,
-    fab_monitor_subscribe as monitor_subscribe,
-    fab_monitor_unsubscribe as monitor_unsubscribe,
-)
-from fabric_cli.commands.monitor.fab_monitor_cursor_store import (
-    CursorKey,
-    CursorStore,
-)
+from fabric_cli.commands.monitor import fab_event_schema_set as event_schema_set
 from fabric_cli.commands.monitor.fab_monitor_path import resolve_monitor_target
 from fabric_cli.core import fab_constant
 from fabric_cli.core import fab_handle_context as handle_context
@@ -45,17 +28,12 @@ from fabric_cli.core.fab_commands import Command
 from fabric_cli.core.fab_exceptions import FabricCLIError
 from fabric_cli.core.hiearchy.fab_folder import Folder
 from fabric_cli.core.hiearchy.fab_hiearchy import (
-    BusinessEventCursor,
-    BusinessEventCursorsContainer,
     EventSchemaSetBusinessEvent,
     Item,
-    LocalPath,
-    ReflexCursor,
     ReflexRule,
     Tenant,
     Workspace,
 )
-from fabric_cli.utils.fab_monitor_definition import decode_instances
 
 WS_ID = "11111111-1111-1111-1111-111111111111"
 FOLDER_ID = "55555555-5555-5555-5555-555555555555"
@@ -194,17 +172,6 @@ def _patch_schema_set_mem_store(
         "fabric_cli.core.fab_handle_context._get_item_id",
         _fake_item_id,
     )
-
-
-@pytest.fixture
-def isolated_cursor_store(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> CursorStore:
-    monkeypatch.setattr(
-        "fabric_cli.core.fab_state_config.config_location",
-        lambda: str(tmp_path),
-    )
-    return CursorStore()
 
 
 class _FakeEventClient(EventTransportClient):
@@ -467,167 +434,14 @@ def test_business_event_ls_cd_get_exists_success(
 
 
 # ---------------------------------------------------------------------------
-# 3. Local virtual .cursor / .cursors/<consumer> fs operations on Business Events
+# 3. Invalid paths and monitor subscribe/unsubscribe rejection for .EventSchemaSet
 # ---------------------------------------------------------------------------
 
 
-def test_business_event_cursor_fs_ls_get_set_cp_rm_exists_success(
-    isolated_cursor_store: CursorStore,
-    reset_context,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    tenant, _, ss = _make_schema_set_hierarchy()
-    reset_context._context = tenant
-    _patch_schema_set_mem_store(monkeypatch)
-
-    sample_events = event_schema_set.parse_event_schema_set_definition(
-        _encode_definition_doc(SAMPLE_SCHEMA_SET_PAYLOAD),
-        workspace_id=WS_ID,
-        schema_set_id=SCHEMA_SET_ID,
-    )
-    monkeypatch.setattr(
-        "fabric_cli.commands.monitor.fab_event_schema_set.list_business_events",
-        lambda ws_id, ss_id, *, item_path="": sample_events,
-    )
-
-    be_ctx = handle_context.get_command_context(
-        "/MyWs.Workspace/Orders.EventSchemaSet/OrderDelayed"
-    )
-    assert isinstance(be_ctx, EventSchemaSetBusinessEvent)
-
-    # ls -a reveals .cursors
-    fs_ls.exec_command(
-        Namespace(command="ls", long=False, all=True, query=None, output_format="json"),
-        be_ctx,
-    )
-    assert json.loads(capsys.readouterr().out)["result"]["hidden_data"] == [".cursors"]
-
-    default_cursor = handle_context.get_command_context(
-        "/MyWs.Workspace/Orders.EventSchemaSet/OrderDelayed/.cursor"
-    )
-    triage_cursor = handle_context.get_command_context(
-        "/MyWs.Workspace/Orders.EventSchemaSet/OrderDelayed/.cursors/triage"
-    )
-    assert isinstance(default_cursor, BusinessEventCursor)
-    assert default_cursor.is_shorthand is True
-    assert isinstance(triage_cursor, BusinessEventCursor)
-    assert triage_cursor.consumer == "triage"
-
-    # exists false before set
-    fs_exists.exec_command(
-        Namespace(command="exists", output_format="text"), default_cursor
-    )
-    assert "false" in capsys.readouterr().out.lower()
-
-    # set initial + update + rewind
-    default_cursor.check_command_support(Command.FS_SET)
-    fs_set.exec_command(
-        Namespace(
-            command="set",
-            query=["cursor"],
-            input=["c0"],
-            force=False,
-            output_format="json",
-        ),
-        default_cursor,
-    )
-    capsys.readouterr()
-    fs_set.exec_command(
-        Namespace(
-            command="set",
-            query=["cursor"],
-            input=["c1"],
-            force=False,
-            output_format="json",
-        ),
-        default_cursor,
-    )
-    updated = json.loads(capsys.readouterr().out)["result"]["data"][0]
-    assert updated["cursor"] == "c1"
-    assert updated["previous_cursor"] == "c0"
-    assert updated["storage"] == "local"
-
-    # get --json
-    default_cursor.check_command_support(Command.FS_GET)
-    fs_get.exec_command(
-        Namespace(
-            command="get",
-            query=None,
-            output=None,
-            verbose=False,
-            force=False,
-            output_format="json",
-        ),
-        default_cursor,
-    )
-    got = json.loads(capsys.readouterr().out)["result"]["data"][0]
-    assert got["cursor"] == "c1"
-    assert got["storage"] == "local"
-
-    # rewind via -i previous
-    fs_set.exec_command(
-        Namespace(
-            command="set",
-            query=["cursor"],
-            input=["previous"],
-            force=False,
-            output_format="json",
-        ),
-        default_cursor,
-    )
-    rewound = json.loads(capsys.readouterr().out)["result"]["data"][0]
-    assert rewound["cursor"] == "c0"
-    assert rewound["previous_cursor"] is None
-
-    # cp cursor -> local JSON -> named consumer -> cp between consumers
-    backup_file = tmp_path / "be_cursor.json"
-    default_cursor.check_command_support(Command.FS_CP)
-    fs_cp.exec_command(
-        Namespace(command="cp", force=True, output_format="text"),
-        default_cursor,
-        LocalPath(str(backup_file)),
-    )
-    capsys.readouterr()
-    assert json.loads(backup_file.read_text(encoding="utf-8"))["cursor"] == "c0"
-
-    fs_cp.exec_command(
-        Namespace(command="cp", force=True, output_format="text"),
-        LocalPath(str(backup_file)),
-        triage_cursor,
-    )
-    capsys.readouterr()
-
-    # ls .cursors shows both consumers
-    cursors_container = handle_context.get_command_context(
-        "/MyWs.Workspace/Orders.EventSchemaSet/OrderDelayed/.cursors"
-    )
-    assert isinstance(cursors_container, BusinessEventCursorsContainer)
-    fs_ls.exec_command(
-        Namespace(command="ls", long=True, all=False, query=None, output_format="json"),
-        cursors_container,
-    )
-    listed = json.loads(capsys.readouterr().out)["result"]["data"]
-    assert [r["name"] for r in listed] == ["default", "triage"]
-    assert all(r["storage"] == "local" for r in listed)
-
-    # rm -f deletes default cursor idempotently
-    default_cursor.check_command_support(Command.FS_RM)
-    fs_rm.exec_command(
-        Namespace(command="rm", force=True, output_format="text"), default_cursor
-    )
-    capsys.readouterr()
-    fs_exists.exec_command(
-        Namespace(command="exists", output_format="text"), default_cursor
-    )
-    assert "false" in capsys.readouterr().out.lower()
-
-
-def test_business_event_invalid_paths_fail(
+def test_business_event_invalid_paths_and_monitor_rejection(
     reset_context, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    tenant, _, ss = _make_schema_set_hierarchy()
+    tenant, _, _ = _make_schema_set_hierarchy()
     reset_context._context = tenant
     _patch_schema_set_mem_store(monkeypatch)
 
@@ -653,239 +467,31 @@ def test_business_event_invalid_paths_fail(
         )
     assert exc_child.value.status_code == fab_constant.ERROR_INVALID_PATH
 
-    with pytest.raises(FabricCLIError) as exc_extra:
+    with pytest.raises(FabricCLIError) as exc_cursor:
         handle_context.get_command_context(
-            "/MyWs.Workspace/Orders.EventSchemaSet/OrderDelayed/.cursor/extra"
+            "/MyWs.Workspace/Orders.EventSchemaSet/OrderDelayed/.cursor"
         )
-    assert exc_extra.value.status_code == fab_constant.ERROR_INVALID_PATH
+    assert exc_cursor.value.status_code == fab_constant.ERROR_INVALID_PATH
+
+    with pytest.raises(FabricCLIError) as exc_sub:
+        resolve_monitor_target(
+            "/MyWs.Workspace/Orders.EventSchemaSet/OrderDelayed",
+            lambda: _FakeEventClient(),
+            command=Command.MONITOR_SUBSCRIBE,
+        )
+    assert exc_sub.value.status_code == fab_constant.ERROR_UNSUPPORTED_ITEM_TYPE
+
+    with pytest.raises(FabricCLIError) as exc_unsub:
+        resolve_monitor_target(
+            "/MyWs.Workspace/Orders.EventSchemaSet/OrderDelayed",
+            lambda: _FakeEventClient(),
+            command=Command.MONITOR_UNSUBSCRIBE,
+        )
+    assert exc_unsub.value.status_code == fab_constant.ERROR_UNSUPPORTED_ITEM_TYPE
 
 
 # ---------------------------------------------------------------------------
-# 4. One-step fab monitor subscribe & unsubscribe on Business Events
-# ---------------------------------------------------------------------------
-
-
-def test_one_step_subscribe_provisions_and_reuses_managed_activator_rule(
-    isolated_cursor_store: CursorStore,
-    reset_context,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    tenant, ws, ss = _make_schema_set_hierarchy()
-    reset_context._context = tenant
-    _patch_schema_set_mem_store(monkeypatch)
-
-    sample_events = event_schema_set.parse_event_schema_set_definition(
-        _encode_definition_doc(SAMPLE_SCHEMA_SET_PAYLOAD),
-        workspace_id=WS_ID,
-        schema_set_id=SCHEMA_SET_ID,
-    )
-    monkeypatch.setattr(
-        "fabric_cli.commands.monitor.fab_event_schema_set.list_business_events",
-        lambda ws_id, ss_id, *, item_path="": sample_events,
-    )
-
-    # Track managed Activator state across 2 subscribe invocations
-    workspace_items: list[dict[str, Any]] = []
-    stored_definition_parts: list[dict[str, Any]] = []
-    create_calls: list[dict[str, Any]] = []
-    update_calls: list[list[dict[str, Any]]] = []
-
-    def _fake_ls_items(args: Namespace, ws_id: str) -> ApiResponse:
-        text = json.dumps({"value": workspace_items})
-        return ApiResponse(200, text, text.encode("utf-8"), CaseInsensitiveDict())
-
-    def _fake_create_item(
-        args: Namespace, payload: Optional[str] = None, item_uri: Optional[bool] = False
-    ) -> ApiResponse:
-        body = json.loads(payload or "{}")
-        create_calls.append(body)
-        created = {
-            "id": ACT_ID,
-            "displayName": body["displayName"],
-            "type": "Reflex",
-        }
-        workspace_items.append(created)
-        text = json.dumps(created)
-        return ApiResponse(201, text, text.encode("utf-8"), CaseInsensitiveDict())
-
-    def _fake_update_def(
-        args: Namespace, payload: str, item_uri: Optional[bool] = False
-    ) -> ApiResponse:
-        doc = json.loads(payload)
-        stored_definition_parts.clear()
-        stored_definition_parts.extend(doc["definition"]["parts"])
-        ent_part = next(
-            p for p in stored_definition_parts if p["path"] == "ReflexEntities.json"
-        )
-        decoded = decode_instances(
-            json.loads(base64.b64decode(ent_part["payload"]).decode("utf-8"))
-        )
-        update_calls.append(decoded)
-        return ApiResponse(200, "", b"", CaseInsensitiveDict())
-
-    def _fake_get_def(args: Namespace, item_uri: Optional[bool] = False) -> ApiResponse:
-        text = json.dumps({"definition": {"parts": stored_definition_parts}})
-        return ApiResponse(200, text, text.encode("utf-8"), CaseInsensitiveDict())
-
-    monkeypatch.setattr(
-        "fabric_cli.client.fab_api_workspace.ls_workspace_items", _fake_ls_items
-    )
-    monkeypatch.setattr("fabric_cli.client.fab_api_item.create_item", _fake_create_item)
-    monkeypatch.setattr(
-        "fabric_cli.client.fab_api_item.update_item_definition", _fake_update_def
-    )
-    monkeypatch.setattr(
-        "fabric_cli.client.fab_api_item.get_item_definition", _fake_get_def
-    )
-    monkeypatch.setattr(
-        "fabric_cli.commands.monitor.fab_monitor_create._resolve_notify_recipients",
-        lambda args: ["alice@contoso.com"],
-    )
-
-    # First subscribe: auto-creates _FabEventSubscriptions.Reflex + BusinessEvents source rule
-    client1 = _FakeEventClient(
-        [
-            PollResult(
-                events=[{"___time": "2026-12-11T10:00:00Z", "orderId": "ORD-1"}],
-                cursor="be-cur-1",
-                has_more=False,
-                next_poll_ms=1000,
-            )
-        ]
-    )
-    out1, err1 = io.StringIO(), io.StringIO()
-    rc1 = monitor_subscribe.run_subscribe(
-        Namespace(
-            path="/MyWs.Workspace/Orders.EventSchemaSet/OrderDelayed",
-            poll=True,
-            push=False,
-            follow=False,
-            max_events=50,
-            consumer="default",
-            start_from=None,
-            no_cursor=False,
-            raw=False,
-            activator=None,
-        ),
-        client=client1,
-        cursor_store=isolated_cursor_store,
-        token_checker=lambda: "tok",
-        stdout=out1,
-        stderr=err1,
-    )
-    assert rc1 == 0, err1.getvalue()
-    assert len(create_calls) == 1
-    assert create_calls[0]["displayName"] == "_FabEventSubscriptions"
-    assert len(update_calls) == 1
-
-    # Verify exact realTimeHubSource-v1 BusinessEvents payload
-    written_entities = update_calls[0]
-    source_ent = next(
-        e for e in written_entities if e["type"] == "realTimeHubSource-v1"
-    )
-    expected_fqid = (
-        f"/workspaces/{WS_ID}/eventschemasets/{SCHEMA_SET_ID}/eventtypes/OrderDelayed"
-    )
-    assert source_ent["payload"]["connection"] == {
-        "scope": "BusinessEvents",
-        "eventTypeFullyQualifiedIds": [expected_fqid],
-    }
-    assert source_ent["payload"]["filterSettings"] == {"filters": []}
-
-    rule_ent = next(e for e in written_entities if monitor_create._is_rule_entity(e))
-    assert rule_ent["payload"]["definition"]["settings"]["shouldRun"] is True
-    backing_rule_id = rule_ent["uniqueIdentifier"]
-
-    # Polled the backing Activator rule
-    assert client1.poll_calls[0]["workspace_id"] == WS_ID
-    assert client1.poll_calls[0]["artifact_id"] == ACT_ID
-    assert client1.poll_calls[0]["rule_id"] == backing_rule_id
-
-    # Cursor saved under Business Event key (matches Orders.EventSchemaSet/OrderDelayed/.cursor)
-    be_key = CursorKey(WS_ID, SCHEMA_SET_ID, "OrderDelayed", "default")
-    saved = isolated_cursor_store.get_cursor(be_key)
-    assert saved is not None
-    assert saved.cursor == "be-cur-1"
-
-    # Normalized event emitted on stdout
-    emitted = json.loads(out1.getvalue().strip())
-    assert emitted["data"] == {"orderId": "ORD-1"}
-
-    # Second subscribe: REUSES existing running rule (no create, no update!) and resumes from be-cur-1
-    client2 = _FakeEventClient(
-        [
-            PollResult(
-                events=[{"___time": "2026-12-11T10:05:00Z", "orderId": "ORD-2"}],
-                cursor="be-cur-2",
-                has_more=False,
-                next_poll_ms=1000,
-            )
-        ]
-    )
-    out2, err2 = io.StringIO(), io.StringIO()
-    rc2 = monitor_subscribe.run_subscribe(
-        Namespace(
-            path="/MyWs.Workspace/Orders.EventSchemaSet/OrderDelayed",
-            poll=True,
-            push=False,
-            follow=False,
-            max_events=50,
-            consumer="default",
-            start_from=None,
-            no_cursor=False,
-            raw=False,
-            activator=None,
-        ),
-        client=client2,
-        cursor_store=isolated_cursor_store,
-        token_checker=lambda: "tok",
-        stdout=out2,
-        stderr=err2,
-    )
-    assert rc2 == 0, err2.getvalue()
-    assert len(create_calls) == 1
-    assert len(update_calls) == 1
-    assert client2.poll_calls[0]["rule_id"] == backing_rule_id
-    assert client2.poll_calls[0]["cursor"] == "be-cur-1"
-
-    # Unsubscribe removes local cursor idempotently without needing Activator lookup
-    unsub_args = Namespace(
-        path="/MyWs.Workspace/Orders.EventSchemaSet/OrderDelayed",
-        consumer="default",
-        poll=True,
-        push=False,
-        command="monitor",
-        output_format="json",
-    )
-    rc_unsub = monitor_unsubscribe.run_unsubscribe(
-        unsub_args, cursor_store=isolated_cursor_store, client=client2
-    )
-    assert rc_unsub == 0
-    assert isolated_cursor_store.get_cursor(be_key) is None
-
-
-def test_subscribe_activator_flag_rejected_for_reflex_target(
-    reset_context, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    tenant = Tenant("tenant", "00000000-0000-0000-0000-000000000000")
-    ws = Workspace("MyWs", WS_ID, tenant, "Workspace")
-    reflex = Item("MyAct", ACT_ID, ws, "Reflex")
-    reset_context._context = tenant
-
-    with patch(
-        "fabric_cli.core.fab_handle_context.get_command_context", return_value=reflex
-    ):
-        with pytest.raises(FabricCLIError) as exc:
-            resolve_monitor_target(
-                f"/MyWs.Workspace/MyAct.Reflex/{RULE_ID}",
-                lambda: _FakeEventClient(),
-                activator_path="/MyWs.Workspace/Other.Reflex",
-            )
-    assert exc.value.status_code == fab_constant.ERROR_INVALID_INPUT
-
-
-# ---------------------------------------------------------------------------
-# 5. Enriched fab ls -l on .Reflex (states, monitor_path, fallback)
+# 4. Enriched fab ls -l on .Reflex (states, monitor_path, fallback)
 # ---------------------------------------------------------------------------
 
 
@@ -932,19 +538,19 @@ def test_ls_long_reflex_duplicate_names_fallback_to_guid_and_unknown_state(
 
 
 # ---------------------------------------------------------------------------
-# 6. fab desc .EventSchemaSet, .Reflex, and live virtual element paths
+# 5. fab desc .EventSchemaSet, .Reflex, and live virtual element paths
 # ---------------------------------------------------------------------------
 
 
 def test_desc_event_schema_set_reflex_and_business_event_element(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    # fab desc .EventSchemaSet
+    # fab desc .EventSchemaSet (read-only browsing; no monitor subscribe/unsubscribe)
     fab_describe._print_supported_commands_by_element(".EventSchemaSet")
     es_out = capsys.readouterr().out
     assert "Commands for '.EventSchemaSet'" in es_out
-    assert "monitor subscribe" in es_out
-    assert "monitor unsubscribe" in es_out
+    assert "monitor subscribe" not in es_out
+    assert "monitor unsubscribe" not in es_out
     assert Command.FS_LS.value in es_out
     assert "cd" in es_out
     assert "get" in es_out
@@ -959,7 +565,7 @@ def test_desc_event_schema_set_reflex_and_business_event_element(
     assert "monitor list" in rf_out
     assert Command.FS_LS.value in rf_out
 
-    # Live BusinessEvent element desc
+    # Live BusinessEvent element desc (read-only fs commands only)
     _, _, ss = _make_schema_set_hierarchy()
     be = EventSchemaSetBusinessEvent(
         "OrderDelayed",
@@ -975,20 +581,9 @@ def test_desc_event_schema_set_reflex_and_business_event_element(
         "cd",
         "get",
         "exists",
-        "monitor subscribe",
-        "monitor unsubscribe",
     }.issubset(be_cmds)
-
-    # Live BusinessEventCursor element desc
-    be_cursor = BusinessEventCursor("default", be, is_shorthand=True)
-    cursor_cmds = set(fab_describe._get_available_commands(be_cursor, all_cmds))
-    assert {
-        "get",
-        "set",
-        "exists",
-        Command.FS_RM.value,
-        Command.FS_CP.value,
-    }.issubset(cursor_cmds)
+    assert "monitor subscribe" not in be_cmds
+    assert "monitor unsubscribe" not in be_cmds
 
     # Live ReflexRule element desc
     tenant = Tenant("tenant", "00000000-0000-0000-0000-000000000000")
@@ -1003,102 +598,3 @@ def test_desc_event_schema_set_reflex_and_business_event_element(
         "monitor subscribe",
         "monitor unsubscribe",
     }.issubset(rule_cmds)
-
-
-def test_one_step_subscribe_reenables_stopped_rule_and_supports_relative_cd_path(
-    isolated_cursor_store: CursorStore,
-    reset_context,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    tenant, _, ss = _make_schema_set_hierarchy()
-    reset_context._context = ss
-    _patch_schema_set_mem_store(monkeypatch)
-
-    sample_events = event_schema_set.parse_event_schema_set_definition(
-        _encode_definition_doc(SAMPLE_SCHEMA_SET_PAYLOAD),
-        workspace_id=WS_ID,
-        schema_set_id=SCHEMA_SET_ID,
-    )
-    monkeypatch.setattr(
-        "fabric_cli.commands.monitor.fab_event_schema_set.list_business_events",
-        lambda ws_id, ss_id, *, item_path="": sample_events,
-    )
-    monkeypatch.setattr(
-        "fabric_cli.commands.monitor.fab_monitor_create._resolve_notify_recipients",
-        lambda args: ["alice@contoso.com"],
-    )
-
-    # Pre-seed an existing STOPPED BusinessEvents rule in CustomAct.Reflex
-    stopped_entities = event_schema_set._build_business_event_passthrough_entities(
-        ss,
-        sample_events[0],
-        rule_name="Orders - OrderDelayed",
-        occupied_ids=set(),
-    )
-    existing_rule = next(
-        e for e in stopped_entities if monitor_create._is_rule_entity(e)
-    )
-    existing_rule["payload"]["definition"]["settings"]["shouldRun"] = False
-    existing_rule_id = existing_rule["uniqueIdentifier"]
-
-    encoded = base64.b64encode(
-        json.dumps(monitor_create.encode_instances(stopped_entities)).encode("utf-8")
-    ).decode("ascii")
-    parts = [
-        {
-            "path": "ReflexEntities.json",
-            "payloadType": "InlineBase64",
-            "payload": encoded,
-        }
-    ]
-    written: list[list[dict[str, Any]]] = []
-
-    monkeypatch.setattr(
-        "fabric_cli.client.fab_api_item.get_item_definition",
-        lambda args, item_uri=False: ApiResponse(
-            200,
-            json.dumps({"definition": {"parts": parts}}),
-            json.dumps({"definition": {"parts": parts}}).encode("utf-8"),
-            CaseInsensitiveDict(),
-        ),
-    )
-
-    def _fake_update_def(
-        args: Namespace, payload: str, item_uri: Optional[bool] = False
-    ) -> ApiResponse:
-        doc = json.loads(payload)
-        p = next(
-            part
-            for part in doc["definition"]["parts"]
-            if part["path"] == "ReflexEntities.json"
-        )
-        decoded = decode_instances(
-            json.loads(base64.b64decode(p["payload"]).decode("utf-8"))
-        )
-        written.append(decoded)
-        return ApiResponse(200, "", b"", CaseInsensitiveDict())
-
-    monkeypatch.setattr(
-        "fabric_cli.client.fab_api_item.update_item_definition", _fake_update_def
-    )
-
-    # Resolve relative path "OrderDelayed" when cd'd into Orders.EventSchemaSet with explicit --activator
-    target = resolve_monitor_target(
-        "OrderDelayed",
-        lambda: _FakeEventClient(),
-        activator_path="/MyWs.Workspace/CustomAct.Reflex",
-    )
-    assert target.workspace_id == WS_ID
-    assert target.artifact_id == ACT_ID
-    assert target.rule_id == existing_rule_id
-    assert target.is_business_event is True
-    assert target.cursor_key("default") == CursorKey(
-        WS_ID, SCHEMA_SET_ID, "OrderDelayed", "default"
-    )
-    assert len(written) == 1
-    restarted_rule = next(
-        e for e in written[0] if e["uniqueIdentifier"] == existing_rule_id
-    )
-    assert restarted_rule["payload"]["definition"]["settings"]["shouldRun"] is True
-    # No duplicate rule was added
-    assert sum(1 for e in written[0] if monitor_create._is_rule_entity(e)) == 1

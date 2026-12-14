@@ -287,9 +287,6 @@ def run_subscribe(
         target: ResolvedMonitorTarget = resolve_monitor_target(
             args.path,
             _get_client,
-            activator_path=getattr(args, "activator", None),
-            args=args,
-            provision_business_event=True,
         )
     except EventAuthError as exc:
         _write_stderr(f"[{exc.error_code}] {exc.message}", err)

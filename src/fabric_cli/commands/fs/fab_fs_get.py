@@ -32,7 +32,6 @@ from fabric_cli.core.fab_types import (
 )
 from fabric_cli.core.hiearchy.fab_folder import Folder
 from fabric_cli.core.hiearchy.fab_hiearchy import (
-    BusinessEventCursor,
     EventSchemaSetBusinessEvent,
     FabricElement,
     Item,
@@ -66,7 +65,7 @@ def exec_command(args: Namespace, context: FabricElement) -> None:
             get_onelake.onelake_resource(context, args)
     elif isinstance(context, EventSchemaSetBusinessEvent):
         get_business_event.exec(context, args)
-    elif isinstance(context, (ReflexCursor, BusinessEventCursor)):
+    elif isinstance(context, ReflexCursor):
         get_reflex_cursor.exec(context, args)
     elif isinstance(context, Folder):
         get_folder.exec(context, args)

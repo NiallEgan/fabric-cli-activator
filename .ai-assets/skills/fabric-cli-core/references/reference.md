@@ -859,17 +859,13 @@ fab monitor list "Workspace.Workspace" [--activator "Workspace.Workspace/MyAlert
 fab monitor list "Workspace.Workspace/Telemetry.KQLDatabase" [--search-workspace "Other.Workspace"] [--json]
 ```
 
-### monitor subscribe - Subscribe to Rule or Business Event Activation Events
+### monitor subscribe - Subscribe to Activator Rule Activation Events
 
 ```bash
 # Standard continuous monitoring (omit --poll/-f/--follow/--start-from/--no-cursor):
 # waits for the next batch, prints normalized NDJSON, saves cursor, exits 0;
 # immediately re-run the same command in a background async shell after handling each batch.
 fab monitor subscribe "Workspace.Workspace/MyAlerts.Reflex/<rule-name-or-id>"
-
-# One-step Business Event subscription on an .EventSchemaSet (auto-creates/reuses a started
-# pass-through rule in _FabEventSubscriptions.Reflex, or pass --activator <path>.Reflex)
-fab monitor subscribe "Workspace.Workspace/Orders.EventSchemaSet/OrderDelayed" [--activator "Workspace.Workspace/Custom.Reflex"]
 
 # Advanced: historical replay from a UTC timestamp or raw verbatim server columns
 fab monitor subscribe "Workspace.Workspace/MyAlerts.Reflex/<rule-name-or-id>" --consumer triage --start-from 2026-01-15T10:00:00Z --max-events 25 [--raw]
@@ -885,7 +881,6 @@ Cleanly separates pausing (Ctrl+C / stopping a shell preserves the saved cursor 
 ```bash
 # Unsubscribe default consumer (stops active local poller if running and deletes saved cursor)
 fab monitor unsubscribe "Workspace.Workspace/MyAlerts.Reflex/<rule-name-or-id>"
-fab monitor unsubscribe "Workspace.Workspace/Orders.EventSchemaSet/OrderDelayed"
 
 # Unsubscribe a named consumer with JSON output
 fab monitor unsubscribe "Workspace.Workspace/MyAlerts.Reflex/<rule-name-or-id>" --consumer triage --json
@@ -895,7 +890,7 @@ fab monitor unsubscribe "Workspace.Workspace/MyAlerts.Reflex/<rule-name-or-id>" 
 
 ### Business Events & Local Monitor Cursors (Filesystem Paths)
 
-Both Activator rules (`.Reflex/<rule>`) and Business Events (`.EventSchemaSet/<eventTypeName>`) expose a symmetrical virtual filesystem, including **local per-consumer cursors** stored under `~/.config/fab/monitor/<workspaceId>/<artifactId>/<ruleId-or-eventTypeName>/<consumer>.json` (never written remotely into Fabric):
+Activator rules (`.Reflex/<rule>`) expose **local per-consumer cursors** stored under `~/.config/fab/monitor/<workspaceId>/<artifactId>/<ruleId>/<consumer>.json` (never written remotely into Fabric), and `.EventSchemaSet` items expose read-only Business Event discovery and Avro schema inspection:
 
 ```bash
 # List rules in an Activator item (-l adds id, state, and canonical monitor_path)
@@ -910,21 +905,19 @@ fab get "Workspace.Workspace/Orders.EventSchemaSet/OrderDelayed" [--json] [-q sc
 fab exists "Workspace.Workspace/Orders.EventSchemaSet/OrderDelayed"
 fab cd "Workspace.Workspace/Orders.EventSchemaSet/OrderDelayed"
 
-# Reveal hidden local .cursors directory and list saved local consumers (works for .Reflex and .EventSchemaSet)
+# Reveal hidden local .cursors directory and list saved local consumers on a .Reflex rule
 fab ls -a "Workspace.Workspace/MyAlerts.Reflex/<rule-name-or-id>"
-fab ls -a "Workspace.Workspace/Orders.EventSchemaSet/OrderDelayed"
-fab ls "Workspace.Workspace/Orders.EventSchemaSet/OrderDelayed/.cursors"
+fab ls "Workspace.Workspace/MyAlerts.Reflex/<rule-name-or-id>/.cursors"
 
 # Inspect, check, update, rewind, delete, or back up/restore a local cursor
 # (.cursor is shorthand for .cursors/default)
 fab get "Workspace.Workspace/MyAlerts.Reflex/<rule-name-or-id>/.cursor" [--json] [-q cursor]
-fab get "Workspace.Workspace/Orders.EventSchemaSet/OrderDelayed/.cursor" [--json] [-q cursor]
-fab exists "Workspace.Workspace/Orders.EventSchemaSet/OrderDelayed/.cursors/triage"
-fab set "Workspace.Workspace/Orders.EventSchemaSet/OrderDelayed/.cursor" -q cursor -i previous
-fab set "Workspace.Workspace/Orders.EventSchemaSet/OrderDelayed/.cursor" -q cursor -i "<cursor-value>"
-fab rm "Workspace.Workspace/Orders.EventSchemaSet/OrderDelayed/.cursor" -f
-fab cp "Workspace.Workspace/Orders.EventSchemaSet/OrderDelayed/.cursor" ./cursor.json
-fab cp ./cursor.json "Workspace.Workspace/Orders.EventSchemaSet/OrderDelayed/.cursor"
+fab exists "Workspace.Workspace/MyAlerts.Reflex/<rule-name-or-id>/.cursors/triage"
+fab set "Workspace.Workspace/MyAlerts.Reflex/<rule-name-or-id>/.cursor" -q cursor -i previous
+fab set "Workspace.Workspace/MyAlerts.Reflex/<rule-name-or-id>/.cursor" -q cursor -i "<cursor-value>"
+fab rm "Workspace.Workspace/MyAlerts.Reflex/<rule-name-or-id>/.cursor" -f
+fab cp "Workspace.Workspace/MyAlerts.Reflex/<rule-name-or-id>/.cursor" ./cursor.json
+fab cp ./cursor.json "Workspace.Workspace/MyAlerts.Reflex/<rule-name-or-id>/.cursor"
 ```
 
 ## Advanced Patterns

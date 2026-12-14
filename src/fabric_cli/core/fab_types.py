@@ -29,8 +29,6 @@ class FabricElementType(Enum):
     REFLEX_CURSORS_CONTAINER = auto()
     REFLEX_CURSOR = auto()
     BUSINESS_EVENT = auto()
-    BUSINESS_EVENT_CURSORS_CONTAINER = auto()
-    BUSINESS_EVENT_CURSOR = auto()
 
     def __str__(self):
         """Return the camel case name of the enum, removing the underscores.
